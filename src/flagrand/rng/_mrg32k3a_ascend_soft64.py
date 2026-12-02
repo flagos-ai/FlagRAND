@@ -73,6 +73,8 @@ def uniform64_kernel():
         S: tl.constexpr,
         BLOCK: tl.constexpr,
         CURSOR_ALIGNED: tl.constexpr,
+        FULL_ROUNDS: tl.constexpr = False,
+        JOINT: tl.constexpr = False,
     ):
         physical_tile = (CURSOR // BLOCK + tl.program_id(0)) % tl.cdiv(S, BLOCK)
         physical_base = physical_tile * BLOCK
@@ -89,8 +91,8 @@ def uniform64_kernel():
         for batch in range(tl.cdiv(N, S)):
             index = slot + batch * S
             active = present & (index < N)
-            a, ax, bx, cx, dy, ey, fy = step_bounded(x0, x1, x2, y0, y1, y2)
-            b, ax, bx, cx, dy, ey, fy = step_bounded(ax, bx, cx, dy, ey, fy)
+            a, ax, bx, cx, dy, ey, fy = step_bounded(x0, x1, x2, y0, y1, y2, JOINT)
+            b, ax, bx, cx, dy, ey, fy = step_bounded(ax, bx, cx, dy, ey, fy, JOINT)
             # Preserve the production ordering and the original software-f64
             # rational uniform, normalization and final binary64 rounding.
             u0, u1, u2 = uniform64(a, b)
@@ -99,16 +101,19 @@ def uniform64_kernel():
             _store_rotation(
                 tl.interleave(low, high), OUT, 2 * N, physical_base, CURSOR, batch, S, BLOCK, 2, 0, CURSOR_ALIGNED
             )
-            x0, x1, x2 = (
-                tl.where(active, ax, x0),
-                tl.where(active, bx, x1),
-                tl.where(active, cx, x2),
-            )
-            y0, y1, y2 = (
-                tl.where(active, dy, y0),
-                tl.where(active, ey, y1),
-                tl.where(active, fy, y2),
-            )
+            if FULL_ROUNDS:
+                x0, x1, x2, y0, y1, y2 = ax, bx, cx, dy, ey, fy
+            else:
+                x0, x1, x2 = (
+                    tl.where(active, ax, x0),
+                    tl.where(active, bx, x1),
+                    tl.where(active, cx, x2),
+                )
+                y0, y1, y2 = (
+                    tl.where(active, dy, y0),
+                    tl.where(active, ey, y1),
+                    tl.where(active, fy, y2),
+                )
         tl.store(STATE + stream, x0, present)
         tl.store(STATE + S + stream, x1, present)
         tl.store(STATE + 2 * S + stream, x2, present)
@@ -193,29 +198,31 @@ def normal64_kernels():
     mul_scaled, pack, exp = soft.mul_scaled, soft.pack_binary64, soft.exp_from_scaled
 
     def radius(RAW, R, P, B: tl.constexpr):
-        i = tl.program_id(0) * B + tl.arange(0, B)
-        a = tl.load(RAW + i, i < P, other=1)
-        b = tl.load(RAW + P + i, i < P, other=1)
-        u0, u1, u2 = uniform(a, b)
-        l0, l1, l2 = log(u0, u1, u2)
-        r0, r1, r2 = sqrt(-2.0 * l0, -2.0 * l1, -2.0 * l2)
-        tl.store(R + i, r0, i < P)
-        tl.store(R + P + i, r1, i < P)
-        tl.store(R + 2 * P + i, r2, i < P)
+        for pid in range(tl.program_id(0), tl.cdiv(P, B), tl.num_programs(0)):
+            i = pid * B + tl.arange(0, B)
+            a = tl.load(RAW + i, i < P, other=1)
+            b = tl.load(RAW + P + i, i < P, other=1)
+            u0, u1, u2 = uniform(a, b)
+            l0, l1, l2 = log(u0, u1, u2)
+            r0, r1, r2 = sqrt(-2.0 * l0, -2.0 * l1, -2.0 * l2)
+            tl.store(R + i, r0, i < P)
+            tl.store(R + P + i, r1, i < P)
+            tl.store(R + 2 * P + i, r2, i < P)
 
     def angle(RAW, T, P, B: tl.constexpr):
-        i = tl.program_id(0) * B + tl.arange(0, B)
-        c = tl.load(RAW + 2 * P + i, i < P, other=1)
-        d = tl.load(RAW + 3 * P + i, i < P, other=1)
-        t0, t1, t2 = uniform(c, d)
-        # MRG retains its rational turn grid and the original quadrant policy.
-        s0, s1, s2, c0, c1, c2 = sincos(t0, t1, t2)
-        tl.store(T + i, s0, i < P)
-        tl.store(T + P + i, s1, i < P)
-        tl.store(T + 2 * P + i, s2, i < P)
-        tl.store(T + 3 * P + i, c0, i < P)
-        tl.store(T + 4 * P + i, c1, i < P)
-        tl.store(T + 5 * P + i, c2, i < P)
+        for pid in range(tl.program_id(0), tl.cdiv(P, B), tl.num_programs(0)):
+            i = pid * B + tl.arange(0, B)
+            c = tl.load(RAW + 2 * P + i, i < P, other=1)
+            d = tl.load(RAW + 3 * P + i, i < P, other=1)
+            t0, t1, t2 = uniform(c, d)
+            # MRG retains its rational turn grid and the original quadrant policy.
+            s0, s1, s2, c0, c1, c2 = sincos(t0, t1, t2)
+            tl.store(T + i, s0, i < P)
+            tl.store(T + P + i, s1, i < P)
+            tl.store(T + 2 * P + i, s2, i < P)
+            tl.store(T + 3 * P + i, c0, i < P)
+            tl.store(T + 4 * P + i, c1, i < P)
+            tl.store(T + 5 * P + i, c2, i < P)
 
     def rounded_output(
         R,
@@ -229,46 +236,47 @@ def normal64_kernels():
         HAS_SPARE: tl.constexpr,
         EMIT_SPARE: tl.constexpr,
     ):
-        pid = tl.program_id(0)
-        i = pid * B + tl.arange(0, B)
-        r0 = tl.load(R + i, i < P, other=0)
-        r1 = tl.load(R + P + i, i < P, other=0)
-        r2 = tl.load(R + 2 * P + i, i < P, other=0)
-        s0 = tl.load(T + i, i < P, other=0)
-        s1 = tl.load(T + P + i, i < P, other=0)
-        s2 = tl.load(T + 2 * P + i, i < P, other=0)
-        c0 = tl.load(T + 3 * P + i, i < P, other=0)
-        c1 = tl.load(T + 4 * P + i, i < P, other=0)
-        c2 = tl.load(T + 5 * P + i, i < P, other=0)
-        z0, z1, z2, ze = mul_scaled(r0, r1, r2, c0, c1, c2)
-        w0, w1, w2, we = mul_scaled(r0, r1, r2, s0, s1, s2)
-        low0, high0 = pack(z0, z1, z2, ze)
-        low1, high1 = pack(w0, w1, w2, we)
-        words = tl.interleave(tl.interleave(low0, low1), tl.interleave(high0, high1))
-        output_index = 4 * pid * B + 2 * int(HAS_SPARE) + tl.arange(0, 4 * B)
-        tl.store(OUT + output_index, words, output_index < 2 * N)
-        if HAS_SPARE:
-            # Old and new spare slots differ, so no CTA waits on another CTA.
-            old_low = tl.load(SPARE + 2 * SPARE_INDEX)
-            old_high = tl.load(SPARE + 2 * SPARE_INDEX + 1)
-            tl.store(OUT, old_low, pid == 0)
-            tl.store(OUT + 1, old_high, pid == 0)
-        if EMIT_SPARE:
-            # One pair contributes integer words; one CTA performs scalar stores.
-            cache_low = tl.sum(tl.where(i == P - 1, low1, 0), 0)
-            cache_high = tl.sum(tl.where(i == P - 1, high1, 0), 0)
-            owns_spare = pid == (P - 1) // B
-            tl.store(SPARE + 2 * (1 - SPARE_INDEX), cache_low, owns_spare)
-            tl.store(SPARE + 2 * (1 - SPARE_INDEX) + 1, cache_high, owns_spare)
+        for pid in range(tl.program_id(0), tl.cdiv(tl.maximum(1, P), B), tl.num_programs(0)):
+            i = pid * B + tl.arange(0, B)
+            r0 = tl.load(R + i, i < P, other=0)
+            r1 = tl.load(R + P + i, i < P, other=0)
+            r2 = tl.load(R + 2 * P + i, i < P, other=0)
+            s0 = tl.load(T + i, i < P, other=0)
+            s1 = tl.load(T + P + i, i < P, other=0)
+            s2 = tl.load(T + 2 * P + i, i < P, other=0)
+            c0 = tl.load(T + 3 * P + i, i < P, other=0)
+            c1 = tl.load(T + 4 * P + i, i < P, other=0)
+            c2 = tl.load(T + 5 * P + i, i < P, other=0)
+            z0, z1, z2, ze = mul_scaled(r0, r1, r2, c0, c1, c2)
+            w0, w1, w2, we = mul_scaled(r0, r1, r2, s0, s1, s2)
+            low0, high0 = pack(z0, z1, z2, ze)
+            low1, high1 = pack(w0, w1, w2, we)
+            words = tl.interleave(tl.interleave(low0, low1), tl.interleave(high0, high1))
+            output_index = 4 * pid * B + 2 * int(HAS_SPARE) + tl.arange(0, 4 * B)
+            tl.store(OUT + output_index, words, output_index < 2 * N)
+            if HAS_SPARE:
+                # Old and new spare slots differ, so no CTA waits on another CTA.
+                old_low = tl.load(SPARE + 2 * SPARE_INDEX)
+                old_high = tl.load(SPARE + 2 * SPARE_INDEX + 1)
+                tl.store(OUT, old_low, pid == 0)
+                tl.store(OUT + 1, old_high, pid == 0)
+            if EMIT_SPARE:
+                # One pair contributes integer words; one CTA performs scalar stores.
+                cache_low = tl.sum(tl.where(i == P - 1, low1, 0), 0)
+                cache_high = tl.sum(tl.where(i == P - 1, high1, 0), 0)
+                owns_spare = pid == (P - 1) // B
+                tl.store(SPARE + 2 * (1 - SPARE_INDEX), cache_low, owns_spare)
+                tl.store(SPARE + 2 * (1 - SPARE_INDEX) + 1, cache_high, owns_spare)
 
     def lognormal(STANDARD, OUT, N, B: tl.constexpr):
-        word_index = tl.program_id(0) * (2 * B) + tl.arange(0, 2 * B)
-        words = tl.load(STANDARD + word_index, word_index < 2 * N, other=0)
-        low, high = tl.split(tl.reshape(words, (B, 2)))
-        z0, z1, z2, ze = _unpack_standard(low, high)
-        e0, e1, e2, exponent = exp(z0, z1, z2, ze)
-        low, high = pack(e0, e1, e2, exponent)
-        tl.store(OUT + word_index, tl.interleave(low, high), word_index < 2 * N)
+        for pid in range(tl.program_id(0), tl.cdiv(N, B), tl.num_programs(0)):
+            word_index = pid * (2 * B) + tl.arange(0, 2 * B)
+            words = tl.load(STANDARD + word_index, word_index < 2 * N, other=0)
+            low, high = tl.split(tl.reshape(words, (B, 2)))
+            z0, z1, z2, ze = _unpack_standard(low, high)
+            e0, e1, e2, exponent = exp(z0, z1, z2, ze)
+            low, high = pack(e0, e1, e2, exponent)
+            tl.store(OUT + word_index, tl.interleave(low, high), word_index < 2 * N)
 
     return (
         raw_four_kernel,

@@ -26,28 +26,30 @@ def normal_kernels():
     log, sqrt, sincos = math.log, math.sqrt, math.sincos_turns
 
     def radius(RAW, R, P, B: tl.constexpr):
-        i = tl.program_id(0) * B + tl.arange(0, B)
-        a = tl.load(RAW + 4 * i, i < P, other=0)
-        b = tl.load(RAW + 4 * i + 1, i < P, other=0)
-        u0, u1, u2 = from_words(a, b, True)
-        l0, l1, l2 = log(u0, u1, u2)
-        r0, r1, r2 = sqrt(-2.0 * l0, -2.0 * l1, -2.0 * l2)
-        tl.store(R + i, r0, i < P)
-        tl.store(R + P + i, r1, i < P)
-        tl.store(R + 2 * P + i, r2, i < P)
+        for pid in range(tl.program_id(0), tl.cdiv(P, B), tl.num_programs(0)):
+            i = pid * B + tl.arange(0, B)
+            a = tl.load(RAW + 4 * i, i < P, other=0)
+            b = tl.load(RAW + 4 * i + 1, i < P, other=0)
+            u0, u1, u2 = from_words(a, b, True)
+            l0, l1, l2 = log(u0, u1, u2)
+            r0, r1, r2 = sqrt(-2.0 * l0, -2.0 * l1, -2.0 * l2)
+            tl.store(R + i, r0, i < P)
+            tl.store(R + P + i, r1, i < P)
+            tl.store(R + 2 * P + i, r2, i < P)
 
     def angle(RAW, T, P, B: tl.constexpr):
-        i = tl.program_id(0) * B + tl.arange(0, B)
-        c = tl.load(RAW + 4 * i + 2, i < P, other=0)
-        d = tl.load(RAW + 4 * i + 3, i < P, other=0)
-        t0, t1, t2 = from_words(c, d, False)
-        s0, s1, s2, c0, c1, c2 = sincos(t0, t1, t2, True)
-        tl.store(T + i, s0, i < P)
-        tl.store(T + P + i, s1, i < P)
-        tl.store(T + 2 * P + i, s2, i < P)
-        tl.store(T + 3 * P + i, c0, i < P)
-        tl.store(T + 4 * P + i, c1, i < P)
-        tl.store(T + 5 * P + i, c2, i < P)
+        for pid in range(tl.program_id(0), tl.cdiv(P, B), tl.num_programs(0)):
+            i = pid * B + tl.arange(0, B)
+            c = tl.load(RAW + 4 * i + 2, i < P, other=0)
+            d = tl.load(RAW + 4 * i + 3, i < P, other=0)
+            t0, t1, t2 = from_words(c, d, False)
+            s0, s1, s2, c0, c1, c2 = sincos(t0, t1, t2, True)
+            tl.store(T + i, s0, i < P)
+            tl.store(T + P + i, s1, i < P)
+            tl.store(T + 2 * P + i, s2, i < P)
+            tl.store(T + 3 * P + i, c0, i < P)
+            tl.store(T + 4 * P + i, c1, i < P)
+            tl.store(T + 5 * P + i, c2, i < P)
 
     return bind_kernel(radius), bind_kernel(angle)
 
@@ -58,27 +60,28 @@ def output_kernel():
     mul_scaled, pack, exp = math.mul_scaled, math.pack_binary64, math.exp_from_scaled
 
     def output(R, T, OUT, N, P, LOG: tl.constexpr, B: tl.constexpr):
-        i = tl.program_id(0) * B + tl.arange(0, B)
-        r0 = tl.load(R + i, i < P, other=0)
-        r1 = tl.load(R + P + i, i < P, other=0)
-        r2 = tl.load(R + 2 * P + i, i < P, other=0)
-        s0 = tl.load(T + i, i < P, other=0)
-        s1 = tl.load(T + P + i, i < P, other=0)
-        s2 = tl.load(T + 2 * P + i, i < P, other=0)
-        c0 = tl.load(T + 3 * P + i, i < P, other=0)
-        c1 = tl.load(T + 4 * P + i, i < P, other=0)
-        c2 = tl.load(T + 5 * P + i, i < P, other=0)
-        m0, m1, m2, e0 = mul_scaled(r0, r1, r2, c0, c1, c2)
-        n0, n1, n2, e1 = mul_scaled(r0, r1, r2, s0, s1, s2)
-        if LOG:
-            # MTGP applies exp to the three-component normal, before packing.
-            m0, m1, m2, e0 = exp(m0, m1, m2, e0)
-            n0, n1, n2, e1 = exp(n0, n1, n2, e1)
-        l0, h0 = pack(m0, m1, m2, e0)
-        l1, h1 = pack(n0, n1, n2, e1)
-        words = tl.interleave(tl.interleave(l0, l1), tl.interleave(h0, h1))
-        j = tl.program_id(0) * (4 * B) + tl.arange(0, 4 * B)
-        tl.store(OUT + j, words, j < 2 * N)
+        for pid in range(tl.program_id(0), tl.cdiv(P, B), tl.num_programs(0)):
+            i = pid * B + tl.arange(0, B)
+            r0 = tl.load(R + i, i < P, other=0)
+            r1 = tl.load(R + P + i, i < P, other=0)
+            r2 = tl.load(R + 2 * P + i, i < P, other=0)
+            s0 = tl.load(T + i, i < P, other=0)
+            s1 = tl.load(T + P + i, i < P, other=0)
+            s2 = tl.load(T + 2 * P + i, i < P, other=0)
+            c0 = tl.load(T + 3 * P + i, i < P, other=0)
+            c1 = tl.load(T + 4 * P + i, i < P, other=0)
+            c2 = tl.load(T + 5 * P + i, i < P, other=0)
+            m0, m1, m2, e0 = mul_scaled(r0, r1, r2, c0, c1, c2)
+            n0, n1, n2, e1 = mul_scaled(r0, r1, r2, s0, s1, s2)
+            if LOG:
+                # MTGP applies exp to the three-component normal, before packing.
+                m0, m1, m2, e0 = exp(m0, m1, m2, e0)
+                n0, n1, n2, e1 = exp(n0, n1, n2, e1)
+            l0, h0 = pack(m0, m1, m2, e0)
+            l1, h1 = pack(n0, n1, n2, e1)
+            words = tl.interleave(tl.interleave(l0, l1), tl.interleave(h0, h1))
+            j = pid * (4 * B) + tl.arange(0, 4 * B)
+            tl.store(OUT + j, words, j < 2 * N)
 
     return bind_kernel(output)
 
@@ -111,12 +114,13 @@ def transform(engine, raw, offset, out, lognormal):
     source = raw[offset : offset + 4 * pairs]
     radius, angle, output = launchers()
     k = (device, source.data_ptr() % 16, integer_specialization_key(pairs))
-    radius.launch((triton.cdiv(pairs, 128),), (source, r, pairs), (128,), OPTIONS, specialization_key=k)
-    angle.launch((triton.cdiv(pairs, 128),), (source, t, pairs), (128,), OPTIONS, specialization_key=k)
+    stage_grid = (min(triton.cdiv(pairs, 128), 4096),)
+    radius.launch(stage_grid, (source, r, pairs), (128,), OPTIONS, specialization_key=k)
+    angle.launch(stage_grid, (source, t, pairs), (128,), OPTIONS, specialization_key=k)
     block = 64 if lognormal else 256
     target = out.view(torch.int32)
     output.launch(
-        (triton.cdiv(pairs, block),),
+        (min(triton.cdiv(pairs, block), 4096),),
         (r, t, target, n, pairs),
         (lognormal, block),
         OPTIONS,

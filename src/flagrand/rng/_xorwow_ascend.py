@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
-from pathlib import Path
 
 import torch
 import triton
@@ -13,7 +12,7 @@ import triton.language as tl
 from flagrand.runtime.ascend_launcher import PreparedAscendLauncher
 from flagrand.runtime.specialization import integer_specialization_key
 
-from ._mrg32k3a_ascend_launcher import POINTER_HELPER, QUEUE_BRIDGE, _clone_function
+from ._mrg32k3a_ascend_launcher import POINTER_HELPER, build_custom_npu_launcher_base, inject_queue_bridge
 from ._mrg32k3a_ascend_soft64 import _unpack_standard
 from ._mrg32k3a_ascend_stream import create_driver_view
 from ._mtgp32_ascend_copy import copy_function
@@ -27,75 +26,21 @@ _WINDOW_MAX_N = 16386
 _WINDOW_BUDGET = 262144
 
 
-def _prepare_queue_source(source: str) -> str:
+def _prepare_queue_source(source: str, *_extra) -> str:
     begin = source.index("static PyObject* launch(PyObject* self, PyObject* args)")
     prefix, rest = source[:begin], source[begin:]
     end = rest.index("static PyMethodDef ModuleMethods")
     body = rest[:end].replace("getPointer(", "getPointerPrepared(")
     result = prefix + POINTER_HELPER + body + rest[end:]
-    if "std::function<rtError_t()> launch_call =" in result:
-        start = result.index("static void _launch(")
-        head, tail = result[:start], result[start:]
-        tail = tail.replace(
-            "g_async_launch(static_cast<void*>(&launch_call), name.c_str());",
-            "launch_on_current_queue(static_cast<void*>(&launch_call), name.c_str());",
-            1,
-        )
-        result = head + QUEUE_BRIDGE + tail
-    return result
+    return inject_queue_bridge(result)
 
 
 @lru_cache(maxsize=1)
 def create_ascend_queue_entry_factory():
-    import torch_npu
-    from triton.runtime.driver import driver
-
-    base = driver.active.launcher_cls
-    method = base._make_launcher_stub_path
-    owner = method.__globals__
-    generate = owner["generate_npu_wrapper_src"]
-    stub = owner["make_npu_launcher_stub"]
-    build = stub.__globals__["_build_npu_ext"]
-    backend = build.__globals__["get_backend_func"]
-    torch_root = Path(torch.__file__).resolve().parent
-    npu_root = Path(torch_npu.__file__).resolve().parent
-
-    def private_backend(name, *args, **kwargs):
-        result = backend(name, *args, **kwargs)
-        if name == "get_cc_cmd":
-            result = (
-                list(result)
-                + list(backend("get_cc_cmd_npu_utils"))
-                + [
-                    f"-I{torch_root / 'include'}",
-                    f"-I{torch_root / 'include/torch/csrc/api/include'}",
-                    f"-L{torch_root / 'lib'}",
-                    f"-Wl,-rpath,{torch_root / 'lib'}",
-                    f"-Wl,-rpath,{npu_root / 'lib'}",
-                    "-ltorch_python",
-                    "-ltorch",
-                    "-ltorch_cpu",
-                    "-lc10",
-                ]
-            )
-        return result
-
-    private_build = _clone_function(build, dict(build.__globals__, get_backend_func=private_backend))
-    private_stub = _clone_function(stub, dict(stub.__globals__, _build_npu_ext=private_build))
-
-    def private_generate(constants, signature, metadata):
-        return _prepare_queue_source(generate(constants, signature, metadata))
-
-    private_method = _clone_function(
-        method,
-        dict(owner, generate_npu_wrapper_src=private_generate, make_npu_launcher_stub=private_stub),
-    )
-
-    class QueueNPULauncher(base):
-        _make_launcher_stub_path = private_method
+    queue_launcher_cls = build_custom_npu_launcher_base(_prepare_queue_source)
 
     def factory(compiled, original_run):
-        private = QueueNPULauncher(compiled.src, compiled.metadata)
+        private = queue_launcher_cls(compiled.src, compiled.metadata)
         private.compile_only = original_run.compile_only
         private.enable_msprof_register_tensor = original_run.enable_msprof_register_tensor
         return private
@@ -251,31 +196,33 @@ def _soft64_launchers():
     mul_scaled, pack, exp = math.mul_scaled, math.pack_binary64, math.exp_from_scaled
 
     def radius_kernel(RAW, R, P, B: tl.constexpr):
-        i = tl.program_id(0) * B + tl.arange(0, B)
-        mask = i < P
-        a = tl.load(RAW + i, mask, other=0)
-        b = tl.load(RAW + P + i, mask, other=0)
-        u0, u1, u2 = from_words(a, b, True)
-        l0, l1, l2 = log(u0, u1, u2)
-        r0, r1, r2 = sqrt(-2.0 * l0, -2.0 * l1, -2.0 * l2)
-        tl.store(R + i, r0, mask)
-        tl.store(R + P + i, r1, mask)
-        tl.store(R + 2 * P + i, r2, mask)
+        for pid in range(tl.program_id(0), tl.cdiv(P, B), tl.num_programs(0)):
+            i = pid * B + tl.arange(0, B)
+            mask = i < P
+            a = tl.load(RAW + i, mask, other=0)
+            b = tl.load(RAW + P + i, mask, other=0)
+            u0, u1, u2 = from_words(a, b, True)
+            l0, l1, l2 = log(u0, u1, u2)
+            r0, r1, r2 = sqrt(-2.0 * l0, -2.0 * l1, -2.0 * l2)
+            tl.store(R + i, r0, mask)
+            tl.store(R + P + i, r1, mask)
+            tl.store(R + 2 * P + i, r2, mask)
 
     def angle_kernel(RAW, T, P, COS_ONLY: tl.constexpr, B: tl.constexpr):
-        i = tl.program_id(0) * B + tl.arange(0, B)
-        mask = i < P
-        c = tl.load(RAW + 2 * P + i, mask, other=0)
-        d = tl.load(RAW + 3 * P + i, mask, other=0)
-        t0, t1, t2 = from_words(c, d, False)
-        s0, s1, s2, c0, c1, c2 = sincos(t0, t1, t2, True)
-        tl.store(T + i, c0, mask)
-        tl.store(T + P + i, c1, mask)
-        tl.store(T + 2 * P + i, c2, mask)
-        if not COS_ONLY:
-            tl.store(T + 3 * P + i, s0, mask)
-            tl.store(T + 4 * P + i, s1, mask)
-            tl.store(T + 5 * P + i, s2, mask)
+        for pid in range(tl.program_id(0), tl.cdiv(P, B), tl.num_programs(0)):
+            i = pid * B + tl.arange(0, B)
+            mask = i < P
+            c = tl.load(RAW + 2 * P + i, mask, other=0)
+            d = tl.load(RAW + 3 * P + i, mask, other=0)
+            t0, t1, t2 = from_words(c, d, False)
+            s0, s1, s2, c0, c1, c2 = sincos(t0, t1, t2, True)
+            tl.store(T + i, c0, mask)
+            tl.store(T + P + i, c1, mask)
+            tl.store(T + 2 * P + i, c2, mask)
+            if not COS_ONLY:
+                tl.store(T + 3 * P + i, s0, mask)
+                tl.store(T + 4 * P + i, s1, mask)
+                tl.store(T + 5 * P + i, s2, mask)
 
     def output_kernel(
         R,
@@ -287,56 +234,57 @@ def _soft64_launchers():
         WINDOW: tl.constexpr,
         B: tl.constexpr,
     ):
-        pid = tl.program_id(0)
-        p = pid * B + tl.arange(0, B)
-        mask = p < P
-        r0 = tl.load(R + p, mask, other=0)
-        r1 = tl.load(R + P + p, mask, other=0)
-        r2 = tl.load(R + 2 * P + p, mask, other=0)
-        c0 = tl.load(T + p, mask, other=0)
-        c1 = tl.load(T + P + p, mask, other=0)
-        c2 = tl.load(T + 2 * P + p, mask, other=0)
-        m0, m1, m2, e0 = mul_scaled(r0, r1, r2, c0, c1, c2)
-        l0, h0 = pack(m0, m1, m2, e0)
-        if WINDOW:
-            words0 = tl.interleave(l0, h0)
-            w_idx = pid * (2 * B) + tl.arange(0, 2 * B)
-            tl.store(OUT + w_idx, words0, w_idx < 2 * P)
-        else:
-            s0 = tl.load(T + 3 * P + p, mask, other=0)
-            s1 = tl.load(T + 4 * P + p, mask, other=0)
-            s2 = tl.load(T + 5 * P + p, mask, other=0)
-            n0, n1, n2, e1 = mul_scaled(r0, r1, r2, s0, s1, s2)
-            l1, h1 = pack(n0, n1, n2, e1)
-            if S % B == 0:
-                k = (pid * B) // S
-                s_base = (pid * B) % S
+        for pid in range(tl.program_id(0), tl.cdiv(P, B), tl.num_programs(0)):
+            p = pid * B + tl.arange(0, B)
+            mask = p < P
+            r0 = tl.load(R + p, mask, other=0)
+            r1 = tl.load(R + P + p, mask, other=0)
+            r2 = tl.load(R + 2 * P + p, mask, other=0)
+            c0 = tl.load(T + p, mask, other=0)
+            c1 = tl.load(T + P + p, mask, other=0)
+            c2 = tl.load(T + 2 * P + p, mask, other=0)
+            m0, m1, m2, e0 = mul_scaled(r0, r1, r2, c0, c1, c2)
+            l0, h0 = pack(m0, m1, m2, e0)
+            if WINDOW:
                 words0 = tl.interleave(l0, h0)
-                words1 = tl.interleave(l1, h1)
-                rem = P - pid * B
-                valid_words = tl.arange(0, 2 * B) < 2 * rem
-                idx0 = 2 * (2 * k * S + s_base) + tl.arange(0, 2 * B)
-                idx1 = 2 * ((2 * k + 1) * S + s_base) + tl.arange(0, 2 * B)
-                tl.store(OUT + idx0, words0, valid_words & (idx0 < 2 * N))
-                tl.store(OUT + idx1, words1, valid_words & (idx1 < 2 * N))
+                w_idx = pid * (2 * B) + tl.arange(0, 2 * B)
+                tl.store(OUT + w_idx, words0, w_idx < 2 * P)
             else:
-                k = p // S
-                s = p % S
-                idx0 = 2 * (2 * k * S + s)
-                idx1 = 2 * ((2 * k + 1) * S + s)
-                tl.store(OUT + idx0, l0, mask & (2 * k * S + s < N))
-                tl.store(OUT + idx0 + 1, h0, mask & (2 * k * S + s < N))
-                tl.store(OUT + idx1, l1, mask & ((2 * k + 1) * S + s < N))
-                tl.store(OUT + idx1 + 1, h1, mask & ((2 * k + 1) * S + s < N))
+                s0 = tl.load(T + 3 * P + p, mask, other=0)
+                s1 = tl.load(T + 4 * P + p, mask, other=0)
+                s2 = tl.load(T + 5 * P + p, mask, other=0)
+                n0, n1, n2, e1 = mul_scaled(r0, r1, r2, s0, s1, s2)
+                l1, h1 = pack(n0, n1, n2, e1)
+                if S % B == 0:
+                    k = (pid * B) // S
+                    s_base = (pid * B) % S
+                    words0 = tl.interleave(l0, h0)
+                    words1 = tl.interleave(l1, h1)
+                    rem = P - pid * B
+                    valid_words = tl.arange(0, 2 * B) < 2 * rem
+                    idx0 = 2 * (2 * k * S + s_base) + tl.arange(0, 2 * B)
+                    idx1 = 2 * ((2 * k + 1) * S + s_base) + tl.arange(0, 2 * B)
+                    tl.store(OUT + idx0, words0, valid_words & (idx0 < 2 * N))
+                    tl.store(OUT + idx1, words1, valid_words & (idx1 < 2 * N))
+                else:
+                    k = p // S
+                    s = p % S
+                    idx0 = 2 * (2 * k * S + s)
+                    idx1 = 2 * ((2 * k + 1) * S + s)
+                    tl.store(OUT + idx0, l0, mask & (2 * k * S + s < N))
+                    tl.store(OUT + idx0 + 1, h0, mask & (2 * k * S + s < N))
+                    tl.store(OUT + idx1, l1, mask & ((2 * k + 1) * S + s < N))
+                    tl.store(OUT + idx1 + 1, h1, mask & ((2 * k + 1) * S + s < N))
 
     def exp64_kernel(STANDARD, OUT, N, B: tl.constexpr):
-        word_index = tl.program_id(0) * (2 * B) + tl.arange(0, 2 * B)
-        words = tl.load(STANDARD + word_index, word_index < 2 * N, other=0)
-        low, high = tl.split(tl.reshape(words, (B, 2)))
-        z0, z1, z2, ze = _unpack_standard(low, high)
-        e0, e1, e2, exponent = exp(z0, z1, z2, ze)
-        low, high = pack(e0, e1, e2, exponent)
-        tl.store(OUT + word_index, tl.interleave(low, high), word_index < 2 * N)
+        for pid in range(tl.program_id(0), tl.cdiv(N, B), tl.num_programs(0)):
+            word_index = pid * (2 * B) + tl.arange(0, 2 * B)
+            words = tl.load(STANDARD + word_index, word_index < 2 * N, other=0)
+            low, high = tl.split(tl.reshape(words, (B, 2)))
+            z0, z1, z2, ze = _unpack_standard(low, high)
+            e0, e1, e2, exponent = exp(z0, z1, z2, ze)
+            low, high = pack(e0, e1, e2, exponent)
+            tl.store(OUT + word_index, tl.interleave(low, high), word_index < 2 * N)
 
     return (
         _make_launcher(_xorwow_raw4_kernel, ("S", "B")),
@@ -391,9 +339,10 @@ class _XorwowNormal64Window:
             specialization_key=("prefill", device, self.streams, self.calls, integer_specialization_key(n)),
         )
         stage_k = ("win_stage", device, integer_specialization_key(total_p))
-        radius_l.launch((triton.cdiv(total_p, 128),), (raw, r, total_p), (128,), _OPTIONS, specialization_key=stage_k)
+        win_stage_grid = (min(triton.cdiv(total_p, 128), 4096),)
+        radius_l.launch(win_stage_grid, (raw, r, total_p), (128,), _OPTIONS, specialization_key=stage_k)
         angle_l.launch(
-            (triton.cdiv(total_p, 128),),
+            win_stage_grid,
             (raw, t, total_p),
             (True, 128),
             _OPTIONS,
@@ -402,7 +351,7 @@ class _XorwowNormal64Window:
         out_b = 64
         std_buf = torch.empty(2 * total_p, dtype=torch.int32, device=device) if lognormal else self.values
         output_l.launch(
-            (triton.cdiv(total_p, out_b),),
+            (min(triton.cdiv(total_p, out_b), 4096),),
             (r, t, std_buf, total_p, total_p),
             (self.streams, True, out_b),
             _OPTIONS,
@@ -410,7 +359,7 @@ class _XorwowNormal64Window:
         )
         if lognormal:
             exp_l.launch(
-                (triton.cdiv(total_p, 128),),
+                (min(triton.cdiv(total_p, 128), 4096),),
                 (std_buf, self.values, total_p),
                 (128,),
                 _OPTIONS,
@@ -504,15 +453,16 @@ def _generate_soft64_staged(engine, state: torch.Tensor, out: torch.Tensor, logn
         specialization_key=("raw4", device, nstreams, raw_b, integer_specialization_key(pairs)),
     )
     stage_k = ("stage", device, integer_specialization_key(pairs))
+    stage_grid = (min(triton.cdiv(pairs, 128), 4096),)
     radius_l.launch(
-        (triton.cdiv(pairs, 128),),
+        stage_grid,
         (scratch.raw, scratch.radius, pairs),
         (128,),
         _OPTIONS,
         specialization_key=stage_k,
     )
     angle_l.launch(
-        (triton.cdiv(pairs, 128),),
+        stage_grid,
         (scratch.raw, scratch.angle, pairs),
         (single_row, 128),
         _OPTIONS,
@@ -522,7 +472,7 @@ def _generate_soft64_staged(engine, state: torch.Tensor, out: torch.Tensor, logn
     target = out.view(torch.int32)
     std_out = scratch.standard if lognormal else target
     output_l.launch(
-        (triton.cdiv(pairs, out_b),),
+        (min(triton.cdiv(pairs, out_b), 4096),),
         (scratch.radius, scratch.angle, std_out, n, pairs),
         (nstreams, single_row, out_b),
         _OPTIONS,
@@ -539,7 +489,7 @@ def _generate_soft64_staged(engine, state: torch.Tensor, out: torch.Tensor, logn
     )
     if lognormal:
         exp_l.launch(
-            (triton.cdiv(n, 128),),
+            (min(triton.cdiv(n, 128), 4096),),
             (std_out, target, n),
             (128,),
             _OPTIONS,

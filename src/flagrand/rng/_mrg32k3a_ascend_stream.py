@@ -5,6 +5,8 @@ from types import SimpleNamespace
 
 class _RegisteredStream:
     def __init__(self, runtime_driver):
+        import torch_npu
+
         self.runtime_driver = runtime_driver
         self.active_driver = runtime_driver.active
         method = self.active_driver.get_current_stream
@@ -12,6 +14,11 @@ class _RegisteredStream:
         self.backend_function = self.driver_globals["get_backend_func"]
         self.backend_globals = self.backend_function.__globals__
         self.driver_method = self.active_driver.get_current_stream
+        self._raw_stream_no_wait = getattr(
+            torch_npu._C,
+            "_npu_getCurrentRawStreamNoWait",
+            torch_npu._C._npu_getCurrentRawStream,
+        )
 
     def __getattr__(self, name):
         return getattr(self.runtime_driver.active, name)
@@ -32,6 +39,8 @@ class _RegisteredStream:
             return method(device)
         namespace = self.backend_globals
         policy = namespace["backend_policy"]
+        if policy == "torch_npu" and device is not None:
+            return self._raw_stream_no_wait(device)
         registry = namespace["backend_strategy_registry"]._instance
         if policy is None or registry is None:
             return method(device)

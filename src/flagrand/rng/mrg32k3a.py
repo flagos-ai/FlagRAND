@@ -512,7 +512,7 @@ class Mrg32k3aGenerator:
     seed: int = 0
     offset: int = 0
     nstreams: int = 131072
-    _state: torch.Tensor | None = field(default=None, init=False, repr=False)
+    _raw_state: torch.Tensor | None = field(default=None, init=False, repr=False)
     _corex_recent_plan: object | None = field(default=None, init=False, repr=False)
     _ascend_normal64_window: object | None = field(default=None, init=False, repr=False)
     _ascend_raw_cached_plan: object | None = field(default=None, init=False, repr=False)
@@ -526,19 +526,40 @@ class Mrg32k3aGenerator:
     _backend_device: torch.device | None = field(default=None, init=False, repr=False)
     _auto_backend: str | None = field(default=None, init=False, repr=False)
 
+    def _sync_ascend_window(self) -> None:
+        window = self._ascend_normal64_window
+        if window is not None:
+            window.sync_state()
+
+    def _flush_ascend_window(self) -> None:
+        window = self._ascend_normal64_window
+        if window is not None:
+            window.sync_state()
+            self._ascend_normal64_window = None
+
+    @property
+    def _state(self) -> torch.Tensor | None:
+        self._sync_ascend_window()
+        return self._raw_state
+
+    @_state.setter
+    def _state(self, value: torch.Tensor | None) -> None:
+        self._raw_state = value
+
     @property
     def dimensions(self):
         return None
 
     @property
     def state(self):
-        return self._state
+        self._sync_ascend_window()
+        return self._raw_state
 
     def reset(self, seed=None, offset=0):
         if seed is not None:
             self.seed = int(seed)
         self.offset = int(offset)
-        self._state = None
+        self._raw_state = None
         self._state_seed = None
         self._state_offset = None
         self._cursor = self.offset % self.nstreams
@@ -555,16 +576,20 @@ class Mrg32k3aGenerator:
         self._normal_spare_index.clear()
 
     def ensure_state(self, device, **kwargs):
-        if self._state is None or self.seed != self._state_seed or self.offset != self._state_offset:
-            self._state = _seed_tensor(self.seed, self.nstreams, self.offset).to(device=device, copy=True)
+        if self._raw_state is None or self.seed != self._state_seed or self.offset != self._state_offset:
+            self._ascend_normal64_window = None
+            self._raw_state = _seed_tensor(self.seed, self.nstreams, self.offset).to(device=device, copy=True)
             self._cursor = self.offset % self.nstreams
             self._state_seed = self.seed
             self._state_offset = self.offset
             self._clear_normal_cache()
-        elif self._state.device != torch.device(device):
-            self._state = self._state.to(device=device)
-            self._normal_cache = {key: value.to(device=device) for key, value in self._normal_cache.items()}
-        return self._state
+        else:
+            self._sync_ascend_window()
+            if self._raw_state.device != torch.device(device):
+                self._ascend_normal64_window = None
+                self._raw_state = self._raw_state.to(device=device)
+                self._normal_cache = {key: value.to(device=device) for key, value in self._normal_cache.items()}
+        return self._raw_state
 
     def generate(self, out, **kwargs):
         global _ascend_generate

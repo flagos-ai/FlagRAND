@@ -53,6 +53,9 @@ def prepare_stream(engine, device):
     ensure_working_state(engine, engine.seed, str(device))
     if changed:
         engine._working_state.record_stream(current)
+        ring = getattr(engine, "_ascend_ring", None)
+        if ring is not None and ring.device == device:
+            ring.record_stream(current)
         for tensor in engine._ws_params:
             tensor.record_stream(current)
         if engine._chunk_cache is not None:
