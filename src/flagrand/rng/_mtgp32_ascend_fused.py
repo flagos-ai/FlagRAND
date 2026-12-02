@@ -10,13 +10,14 @@ from flagrand.rng._xorwow.packed64 import uniform64_words
 from flagrand.runtime.compiled_launcher import CachedKernelLauncher
 from flagrand.runtime.specialization import integer_specialization_key
 
-from ._mtgp32_ascend import _step
+from ._mtgp32_ascend import _ring_commit, _ring_init, _step
 
 
 @triton.jit
 def fused_kernel(
     OUT,
     STATE,
+    RING,
     POS,
     SH1,
     SH2,
@@ -35,9 +36,12 @@ def fused_kernel(
     first_round = (START // STATES) % 4 + (first + p) // STATES
     pos, sh1, sh2 = tl.load(POS + state_id), tl.load(SH1 + state_id), tl.load(SH2 + state_id)
     lane = tl.arange(0, 256)
+    s_base, r_base = state_id * 1024, state_id * 1280
+    _ring_init(STATE, RING, s_base, r_base, lane)
+    tl.debug_barrier()
     for k in range(tl.cdiv(COUNT - p, STATES)):
         offset = ((first_round + k) * 256) & 1023
-        word = _step(STATE, PARAM, TEMPER, state_id * 1024, state_id * 16, lane, offset, pos, sh1, sh2)
+        word = _step(RING, PARAM, TEMPER, r_base, state_id * 16, lane, offset, pos, sh1, sh2)
         if MODE == 0:
             value = word
         elif MODE == 1:
@@ -58,6 +62,7 @@ def fused_kernel(
             value = tl.interleave(x, y)
         tl.store(OUT + (k * STATES + p) * 256 + lane, value)
         tl.debug_barrier()
+    _ring_commit(STATE, RING, s_base, r_base, lane)
 
 
 _launcher = CachedKernelLauncher(
@@ -72,11 +77,15 @@ def aligned(engine, out, mode, mean=0.0, stddev=1.0):
     ensure_working_state(engine, engine.seed, str(out.device))
     start, blocks = engine.offset // 256, words // 256
     state = engine._working_state
+    ring = getattr(engine, "_ascend_ring", None)
+    if ring is None or ring.device != state.device or ring.shape[0] != state.shape[0]:
+        ring = torch.empty((state.shape[0], 1280), dtype=torch.int32, device=state.device)
+        engine._ascend_ring = ring
     output = out.view(torch.int32) if mode == 4 else out
     constants = (state.shape[0], mode, mean, stddev)
     _launcher.launch(
         (min(blocks, state.shape[0]),),
-        (output, state) + engine._ws_params + (start, blocks),
+        (output, state, ring) + engine._ws_params + (start, blocks),
         constants,
         (4, False, False),
         specialization_key=(

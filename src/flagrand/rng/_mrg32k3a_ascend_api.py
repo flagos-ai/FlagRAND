@@ -15,6 +15,7 @@ from ._mrg32k3a_ascend_active import tile_count
 from ._mrg32k3a_ascend_lookahead import BLOCK as LOOKAHEAD_BLOCK
 from ._mrg32k3a_ascend_lookahead import MAX_OUTPUTS as LOOKAHEAD_MAX_OUTPUTS
 from ._mrg32k3a_ascend_lookahead import MAX_STREAMS as LOOKAHEAD_MAX_STREAMS
+from ._mrg32k3a_ascend_lookahead import MAX_UNIFORM_OUTPUTS as LOOKAHEAD_MAX_UNIFORM_OUTPUTS
 from ._mrg32k3a_ascend_lookahead import PREFETCH_CALLS, Normal64Window, lookahead_launcher
 from ._mrg32k3a_ascend_plan import NormalPlan, RawPlan
 
@@ -41,7 +42,7 @@ def _launcher(f64):
 
         entry_factory = create_ascend_queue_entry_factory()
         kernel = uniform64_kernel()
-        names = ("S", "BLOCK", "CURSOR_ALIGNED")
+        names = ("S", "BLOCK", "CURSOR_ALIGNED", "FULL_ROUNDS", "JOINT")
     else:
         from ._mrg32k3a_ascend_active import generate32_kernel
         from ._mrg32k3a_ascend_launcher import create_entry_factory
@@ -92,12 +93,14 @@ def generate(engine, out, distribution, *, mean=0.0, stddev=1.0, **kwargs):
     n = out.numel()
     if not n:
         return out
+    if engine._ascend_normal64_window is not None:
+        engine._flush_ascend_window()
     config = (n, out.dtype, out.device, distribution, engine.nstreams)
     plan = engine._ascend_paired_cached_plan if paired else engine._ascend_raw_cached_plan
     if (
         plan is None
         or plan.config != config
-        or plan.state is not engine._state
+        or plan.state is not engine._raw_state
         or engine.seed != engine._state_seed
         or engine.offset != engine._state_offset
     ):
@@ -114,12 +117,21 @@ def _generate_without_plan_cache(engine, out, distribution, *, mean=0.0, stddev=
     n, f64 = out.numel(), out.dtype == torch.float64
     if not n:
         return out
+    if f64 and distribution == 1 and not kwargs and mean == 0.0 and stddev == 1.0:
+        return _generate_uniform64(engine, out)
     if f64 and distribution >= 2:
         if mean == 0.0 and stddev == 1.0:
             return _generate_normal64(engine, out, distribution, **kwargs)
+        engine._flush_ascend_window()
         from ._mrg32k3a_ascend import _generate_fallback
 
         return _generate_fallback(engine, out, distribution, mean=mean, stddev=stddev, **kwargs)
+    engine._flush_ascend_window()
+    return _generate_direct_uncached(engine, out, distribution, mean=mean, stddev=stddev, **kwargs)
+
+
+def _generate_direct_uncached(engine, out, distribution, *, mean=0.0, stddev=1.0, **kwargs):
+    n, f64 = out.numel(), out.dtype == torch.float64
     default_block = 256 if f64 or (distribution >= 2 and n <= 1024) else 1024
     block = kwargs.get("block_size", kwargs.get("block", default_block))
     config = (n, out.dtype, out.device, distribution, engine.nstreams, struct.pack("<dd", mean, stddev), block)
@@ -149,13 +161,13 @@ def _generate_without_plan_cache(engine, out, distribution, *, mean=0.0, stddev=
     emit_spare = paired and (n - int(has_spare)) % 2 != 0
     grid = (tile_count(engine.nstreams, cursor, count, block),)
     target = out.view(torch.int32) if f64 else out
+    full_rounds = count >= engine.nstreams and count % engine.nstreams == 0
+    joint = count >= max(engine.nstreams, _JOINT_MIN_COUNT)
     if f64:
         args = (plan.state, target, n, cursor)
-        constants = (engine.nstreams, block, aligned)
+        constants = (engine.nstreams, block, aligned, full_rounds, joint)
     else:
         args = (plan.state, target, spare, n, cursor, spare_index, float(mean), float(stddev))
-        full_rounds = count >= engine.nstreams and count % engine.nstreams == 0
-        joint = count >= max(engine.nstreams, _JOINT_MIN_COUNT)
         constants = (
             engine.nstreams,
             block,
@@ -193,11 +205,18 @@ def _value_key(value):
 
 class _StageLaunch:
     def __init__(self, kernel, runtime_count, names, n_index):
+        from ._mrg32k3a_ascend_stream import create_driver_view
+        from ._xorwow_ascend import create_ascend_queue_entry_factory
+
         self.runtime_count = runtime_count
         self.n_index = n_index
         self.launcher = PreparedAscendLauncher(
-            kernel, constexpr_names=names, option_names=("num_warps", "enable_fp_fusion", "sync_solver")
+            kernel,
+            constexpr_names=names,
+            option_names=("num_warps", "enable_fp_fusion", "sync_solver"),
+            entry_factory=create_ascend_queue_entry_factory(),
         )
+        self.launcher.driver = create_driver_view(self.launcher.driver)
 
     def __call__(self, grid, values, options, cached):
         args, constants = values[: self.runtime_count], values[self.runtime_count :]
@@ -221,39 +240,71 @@ def _normal64_launchers():
     )
 
 
+def _generate_uniform64(engine, out):
+    n = out.numel()
+    eligible = (
+        0 < n <= LOOKAHEAD_MAX_UNIFORM_OUTPUTS
+        and out.is_contiguous()
+        and engine.nstreams % 16 == 0
+        and engine.nstreams <= LOOKAHEAD_MAX_STREAMS
+        and n <= engine.nstreams
+    )
+    if not eligible:
+        engine._flush_ascend_window()
+        return _generate_direct_uncached(engine, out, 1)
+    window = engine._ascend_normal64_window
+    if window is not None:
+        handle = window.try_match_stream(engine, out, 1)
+        if handle is not None:
+            return window.commit(engine, out, handle)
+        engine._flush_ascend_window()
+    window = Normal64Window(
+        engine,
+        out,
+        1,
+        PREFETCH_CALLS,
+        _generate_direct_uncached,
+        lookahead_launcher(),
+        tile_count,
+        LOOKAHEAD_BLOCK,
+    )
+    engine._ascend_normal64_window = window
+    return window.commit(engine, out, window.handle)
+
+
 def _generate_normal64(engine, out, distribution, **kwargs):
     n = out.numel()
     eligible = (
         0 < n <= LOOKAHEAD_MAX_OUTPUTS
         and n % 2 == 0
         and not kwargs
+        and out.is_contiguous()
         and engine.nstreams % 16 == 0
         and engine.nstreams <= LOOKAHEAD_MAX_STREAMS
         and n // 2 <= engine.nstreams
         and not engine._normal_has_spare.get(True, False)
     )
     if not eligible:
-        engine._ascend_normal64_window = None
+        engine._flush_ascend_window()
         return _generate_normal64_staged(engine, out, distribution, **kwargs)
-    launcher = lookahead_launcher()
-    stream = launcher.driver.active.get_current_stream(out.device.index)
     window = engine._ascend_normal64_window
-    if window is None or not window.matches(engine, out, distribution, stream):
-        engine._ascend_normal64_window = None
-        window = None
-        window = Normal64Window(
-            engine,
-            out,
-            distribution,
-            PREFETCH_CALLS,
-            _generate_normal64_staged,
-            launcher,
-            tile_count,
-            LOOKAHEAD_BLOCK,
-            stream,
-        )
-        engine._ascend_normal64_window = window
-    return window.commit(engine, out)
+    if window is not None:
+        handle = window.try_match_stream(engine, out, distribution)
+        if handle is not None:
+            return window.commit(engine, out, handle)
+        engine._flush_ascend_window()
+    window = Normal64Window(
+        engine,
+        out,
+        distribution,
+        PREFETCH_CALLS,
+        _generate_normal64_staged,
+        lookahead_launcher(),
+        tile_count,
+        LOOKAHEAD_BLOCK,
+    )
+    engine._ascend_normal64_window = window
+    return window.commit(engine, out, window.handle)
 
 
 def _generate_normal64_staged(engine, out, distribution, **kwargs):
@@ -287,17 +338,18 @@ def _generate_normal64_staged(engine, out, distribution, **kwargs):
             options,
             cached,
         )
-        radius((triton.cdiv(pairs, block),), (plan.raw, plan.radius, pairs, block), options, cached)
-        angle((triton.cdiv(pairs, block),), (plan.raw, plan.angle, pairs, block), options, cached)
+        stage_grid = (min(triton.cdiv(pairs, block), 4096),)
+        radius(stage_grid, (plan.raw, plan.radius, pairs, block), options, cached)
+        angle(stage_grid, (plan.raw, plan.angle, pairs, block), options, cached)
     standard = plan.standard if distribution == 3 else out.view(torch.int32)
     output(
-        (triton.cdiv(max(1, pairs), output_block),),
+        (min(triton.cdiv(max(1, pairs), output_block), 4096),),
         (plan.radius, plan.angle, standard, spare, n, pairs, spare_index, output_block, has_spare, emit_spare),
         options,
         cached,
     )
     if distribution == 3:
-        exp((triton.cdiv(n, exp_block),), (standard, out.view(torch.int32), n, exp_block), options, cached)
+        exp((min(triton.cdiv(n, exp_block), 4096),), (standard, out.view(torch.int32), n, exp_block), options, cached)
     engine._normal_has_spare[True] = emit_spare
     if emit_spare:
         engine._normal_spare_index[True] = 1 - spare_index

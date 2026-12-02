@@ -13,18 +13,21 @@ from ._xorwow.packed64 import uniform64_words
 
 
 @triton.jit
-def _ring_load(STATE, s_base, lane, base):
-    boundary = 1024 - base
-    first = tl.load(STATE + s_base + base + lane, lane < boundary, other=0)
-    second = tl.load(STATE + s_base + base - 1024 + lane, lane >= boundary, other=0)
-    return tl.where(lane < boundary, first, second)
+def _ring_init(STATE, RING, s_base, r_base, lane):
+    v0 = tl.load(STATE + s_base + lane)
+    tl.store(RING + r_base + lane, v0)
+    tl.store(RING + r_base + 256 + lane, tl.load(STATE + s_base + 256 + lane))
+    tl.store(RING + r_base + 512 + lane, tl.load(STATE + s_base + 512 + lane))
+    tl.store(RING + r_base + 768 + lane, tl.load(STATE + s_base + 768 + lane))
+    tl.store(RING + r_base + 1024 + lane, v0)
 
 
 @triton.jit
-def _ring_store(STATE, s_base, lane, base, value):
-    boundary = 1024 - base
-    tl.store(STATE + s_base + base + lane, value, lane < boundary)
-    tl.store(STATE + s_base + base - 1024 + lane, value, lane >= boundary)
+def _ring_commit(STATE, RING, s_base, r_base, lane):
+    tl.store(STATE + s_base + lane, tl.load(RING + r_base + lane))
+    tl.store(STATE + s_base + 256 + lane, tl.load(RING + r_base + 256 + lane))
+    tl.store(STATE + s_base + 512 + lane, tl.load(RING + r_base + 512 + lane))
+    tl.store(STATE + s_base + 768 + lane, tl.load(RING + r_base + 768 + lane))
 
 
 @triton.jit
@@ -42,42 +45,54 @@ def _linear_table(TABLE, base, index):
 
 
 @triton.jit
-def _step(STATE, PARAM, TEMPER, s_base, p_base, lane, offset, pos, sh1, sh2):
-    # offset is 0, 256, 512 or 768, so this first 256-word range cannot wrap.
-    a = tl.load(STATE + s_base + offset + lane)
-    b = _ring_load(STATE, s_base, lane, (offset + 1) & 1023)
-    y = _ring_load(STATE, s_base, lane, (offset + pos) & 1023)
+def _step(RING, PARAM, TEMPER, r_base, p_base, lane, offset, pos, sh1, sh2):
+    # RING mirrors words [0, 256) at [1024, 1280) so every 256-word window is
+    # read contiguously without suffix-masked UB accesses on CANN 9.0/9.1.
+    a = tl.load(RING + r_base + offset + lane)
+    b = tl.load(RING + r_base + ((offset + 1) & 1023) + lane)
+    y = tl.load(RING + r_base + ((offset + pos) & 1023) + lane)
     x = (a & -524288) ^ b
     x = x ^ (x << sh1)
     y = x ^ ((y >> sh2) & (2147483647 >> (sh2 - 1)))
     value = y ^ _linear_table(PARAM, p_base, y)
-    t = _ring_load(STATE, s_base, lane, (offset + pos - 1) & 1023)
+    t = tl.load(RING + r_base + ((offset + pos - 1) & 1023) + lane)
     t = t ^ ((t >> 16) & 65535)
     t = t ^ ((t >> 8) & 16777215)
     output = value ^ _linear_table(TEMPER, p_base, t)
-    _ring_store(STATE, s_base, lane, (offset + 351) & 1023, value)
+    w = (offset + 351) & 1023
+    tl.store(RING + r_base + w + lane, value)
+    tl.debug_barrier()
+    if offset == 512:
+        tl.store(RING + r_base + lane, tl.load(RING + r_base + 1024 + lane), lane < 95)
+    if offset == 768:
+        tl.store(RING + r_base + 1024 + lane, tl.load(RING + r_base + lane))
     return output
 
 
 @triton.jit
-def contiguous_kernel(OUT, STATE, POS, SH1, SH2, PARAM, TEMPER, START, COUNT, STATES: tl.constexpr):
+def contiguous_kernel(OUT, STATE, RING, POS, SH1, SH2, PARAM, TEMPER, START, COUNT, STATES: tl.constexpr):
     p = tl.program_id(0)
     first = START % STATES
     state_id = (first + p) % STATES
     first_round = (START // STATES) % 4 + (first + p) // STATES
     pos, sh1, sh2 = tl.load(POS + state_id), tl.load(SH1 + state_id), tl.load(SH2 + state_id)
     lane = tl.arange(0, 256)
+    s_base, r_base = state_id * 1024, state_id * 1280
+    _ring_init(STATE, RING, s_base, r_base, lane)
+    tl.debug_barrier()
     for k in range(tl.cdiv(COUNT - p, STATES)):
         offset = ((first_round + k) * 256) & 1023
-        output = _step(STATE, PARAM, TEMPER, state_id * 1024, state_id * 16, lane, offset, pos, sh1, sh2)
+        output = _step(RING, PARAM, TEMPER, r_base, state_id * 16, lane, offset, pos, sh1, sh2)
         tl.store(OUT + (k * STATES + p) * 256 + lane, output)
         tl.debug_barrier()
+    _ring_commit(STATE, RING, s_base, r_base, lane)
 
 
 @triton.jit
 def blocks_kernel(
     OUT,
     STATE,
+    RING,
     POS,
     SH1,
     SH2,
@@ -92,9 +107,12 @@ def blocks_kernel(
     p = tl.program_id(0)
     lane = tl.arange(0, 256)
     pos, sh1, sh2 = tl.load(POS + p), tl.load(SH1 + p), tl.load(SH2 + p)
+    s_base, r_base = p * 1024, p * 1280
+    _ring_init(STATE, RING, s_base, r_base, lane)
+    tl.debug_barrier()
     for k in range(CHUNKS):
         offset = ((START + k) * 256) & 1023
-        output = _step(STATE, PARAM, TEMPER, p * 1024, p * 16, lane, offset, pos, sh1, sh2)
+        output = _step(RING, PARAM, TEMPER, r_base, p * 16, lane, offset, pos, sh1, sh2)
         index = (k * STATES + p) * 256 + lane
         if MODE == 1:
             value = (((output >> 8) & 16777215).to(tl.float32) + 1.0) * 5.960464477539063e-8
@@ -102,6 +120,7 @@ def blocks_kernel(
         else:
             tl.store(OUT + index, output, index < N)
         tl.debug_barrier()
+    _ring_commit(STATE, RING, s_base, r_base, lane)
 
 
 @triton.jit

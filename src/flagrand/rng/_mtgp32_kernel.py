@@ -124,8 +124,21 @@ def launch_mtgp32_blocks(
     if get_vendor_info().vendor_name == "ascend":
         from ._mtgp32_ascend import blocks_kernel
 
+        ring = torch.empty((block_count, 1280), dtype=torch.int32, device=state.device)
         blocks_kernel[grid](
-            out, state, pos, sh1, sh2, param, temper, output_elements, int(chunks), start_iter, block_count, output_mode
+            out,
+            state,
+            ring,
+            pos,
+            sh1,
+            sh2,
+            param,
+            temper,
+            output_elements,
+            int(chunks),
+            start_iter,
+            block_count,
+            output_mode,
         )
         return
     _mtgp32_kernel[grid](
@@ -255,8 +268,9 @@ def launch_mtgp32_contiguous(
     if get_vendor_info().vendor_name == "ascend":
         from ._mtgp32_ascend import contiguous_kernel
 
+        ring = torch.empty((state.shape[0], 1280), dtype=torch.int32, device=state.device)
         contiguous_kernel[(min(block_count, state.shape[0]),)](
-            out, state, pos, sh1, sh2, param, temper, start_block, block_count, state.shape[0]
+            out, state, ring, pos, sh1, sh2, param, temper, start_block, block_count, state.shape[0]
         )
         return
     # PPU's measured shared-state region starts at 16 Mi raw words. Its

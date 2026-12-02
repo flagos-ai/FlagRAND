@@ -13,12 +13,16 @@ from flagrand.runtime.compiled_launcher import CachedKernelLauncher
 from flagrand.runtime.specialization import integer_specialization_key
 
 MAX_DERIVED_OUTPUTS = 65536
-_raw_poisson = poisson._raw_poisson
+_alias = poisson._alias
 
 
 @triton.jit(do_not_specialize=["RAW_OFFSET", "N"])
 def _transform(RAW, OUT, THRESHOLD, ALIASES, RAW_OFFSET, N, FIRST: tl.constexpr, SIZE: tl.constexpr):
-    _raw_poisson(RAW + RAW_OFFSET, OUT, THRESHOLD, ALIASES, N, FIRST, SIZE, 256)
+    for pid in range(tl.program_id(0), tl.cdiv(N, 256), tl.num_programs(0)):
+        i = pid * 256 + tl.arange(0, 256)
+        a = tl.load(RAW + RAW_OFFSET + 2 * i, i < N, other=0)
+        b = tl.load(RAW + RAW_OFFSET + 2 * i + 1, i < N, other=0)
+        tl.store(OUT + i, _alias(a, b, THRESHOLD, ALIASES, FIRST, SIZE), i < N)
 
 
 _launcher = CachedKernelLauncher(
@@ -33,7 +37,7 @@ def transform(raw, offset, out, threshold, aliases, first):
     target = out.view(torch.int32) if out.dtype == torch.uint32 else out
     constants = (first, threshold.numel())
     _launcher.launch(
-        (triton.cdiv(n, 256),),
+        (min(triton.cdiv(n, 256), 4096),),
         (raw, target, threshold, aliases, offset, n),
         constants,
         (4, False),

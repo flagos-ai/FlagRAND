@@ -98,22 +98,29 @@ static void launch_on_current_queue(void *func_obj, const char *name) {
 
 """
 
+OPCMD_QUEUE_BRIDGE = r"""
+#include <torch_npu/csrc/core/npu/NPUStream.h>
+#include <cstdint>
+#include <utility>
 
-def _prepare_source(source):
-    begin = source.index("static PyObject* launch(PyObject* self, PyObject* args)")
-    end = source.index("static PyMethodDef ModuleMethods", begin)
-    ordinary = source[begin:end]
-    tail = ordinary[ordinary.index("  if (__MsprofFlagL1)") :]
-    tail = tail[: tail.rfind("}")].replace("getPointer(", "getPointerPrepared(")
-    prepared = POINTER_HELPER + FAST_PREFIX + tail + "  END_HANDLE_TH_ERRORS\n}\n\n"
-    result = source[:end] + prepared + source[end:]
-    method = '{"launch", launch, METH_VARARGS, "Entry point for all kernels with this signature"}'
-    result = result.replace(
-        method,
-        method + ',\n  {"launch_prepared", reinterpret_cast<PyCFunction>(launch_prepared), METH_FASTCALL, '
-        '"Prepared real-Tensor entry"}',
-        1,
-    )
+template <typename F>
+static inline void launch_on_current_queue_opcmd(F&& func, const char *name) {
+  auto current = c10_npu::getCurrentNPUStream();
+  (void)current.stream(true);
+  rtError_t err = func();
+  if (err != RT_ERROR_NONE) {
+    PyErr_Format(PyExc_RuntimeError, "Ascend rtKernelLaunch failed for %s: %d", name, static_cast<int>(err));
+    return;
+  }
+  if (current.isSyncLaunchStream()) {
+    rtStreamSynchronize(current.stream(false));
+  }
+}
+
+"""
+
+
+def inject_queue_bridge(result: str) -> str:
     if "std::function<rtError_t()> launch_call =" in result:
         start = result.index("static void _launch(")
         prefix, suffix = result[:start], result[start:]
@@ -122,11 +129,75 @@ def _prepare_source(source):
             "launch_on_current_queue(static_cast<void*>(&launch_call), name.c_str());",
             1,
         )
-        result = prefix + QUEUE_BRIDGE + suffix
+        return prefix + QUEUE_BRIDGE + suffix
+    opcmd_pattern = "at_npu::native::OpCommand cmd;\n    cmd.Name(name.c_str()).SetCustomHandler(launch_call).Run();"
+    if opcmd_pattern in result:
+        start = result.index("static void _launch(")
+        prefix, suffix = result[:start], result[start:]
+        suffix = suffix.replace(
+            opcmd_pattern,
+            "launch_on_current_queue_opcmd(launch_call, name.c_str());",
+            1,
+        )
+        return prefix + OPCMD_QUEUE_BRIDGE + suffix
     return result
 
 
+FAST_PREFIX_COMMIT = r"""
+static PyObject* launch_prepared(PyObject* self, PyObject* const* values, Py_ssize_t nargs) {
+  HANDLE_TH_ERRORS
+  if (nargs != 13) {
+    PyErr_Format(PyExc_TypeError, "expected 13 launch arguments, got %zd", nargs);
+    return NULL;
+  }
+  int gridX = prepared_i32(values[0]);
+  int gridY = prepared_i32(values[1]);
+  int gridZ = prepared_i32(values[2]);
+  rtStream_t stream = reinterpret_cast<rtStream_t>(PyLong_AsUnsignedLongLongMask(values[3]));
+  const void *function = reinterpret_cast<const void*>(PyLong_AsUnsignedLongLongMask(values[4]));
+  PyObject *packedMetadata = values[5];
+  PyObject *launch_metadata = values[6];
+  PyObject *launch_enter_hook = values[7];
+  PyObject *launch_exit_hook = values[8];
+  std::vector<std::vector<int64_t>> tensorShapes;
+  PyObject *_arg0 = values[9];
+  PyObject *_arg1 = values[10];
+  int32_t _arg2 = prepared_i32(values[11]);
+  int32_t _arg3 = prepared_i32(values[12]);
+  if (PyErr_Occurred()) return NULL;
+"""
+
+
+def _prepare_source(source, constants=None, signature=None, metadata=None):
+    prefix = FAST_PREFIX_COMMIT if (metadata is not None and _eligible_commit(signature, metadata)) else FAST_PREFIX
+    begin = source.index("static PyObject* launch(PyObject* self, PyObject* args)")
+    end = source.index("static PyMethodDef ModuleMethods", begin)
+    ordinary = source[begin:end]
+    tail = ordinary[ordinary.index("  if (__MsprofFlagL1)") :]
+    tail = tail[: tail.rfind("}")].replace("getPointer(", "getPointerPrepared(")
+    prepared = POINTER_HELPER + prefix + tail + "  END_HANDLE_TH_ERRORS\n}\n\n"
+    result = source[:end] + prepared + source[end:]
+    method = '{"launch", launch, METH_VARARGS, "Entry point for all kernels with this signature"}'
+    result = result.replace(
+        method,
+        method + ',\n  {"launch_prepared", reinterpret_cast<PyCFunction>(launch_prepared), METH_FASTCALL, '
+        '"Prepared real-Tensor entry"}',
+        1,
+    )
+    return inject_queue_bridge(result)
+
+
+def _eligible_commit(signature, metadata):
+    if signature is None or metadata is None:
+        return False
+    expected = {0: "*i32", 1: "*i32", 2: "i32", 3: "i32"}
+    kernel_name = getattr(metadata, "kernel_name", None) or metadata.name
+    return (kernel_name == "commit_kernel" or metadata.name == "commit_kernel") and signature == expected
+
+
 def _eligible(constants, signature, metadata):
+    if _eligible_commit(signature, metadata):
+        return True
     distribution = constants.get(10)
     if distribution in (0, 1):
         output = signature.get(1)
@@ -137,7 +208,12 @@ def _eligible(constants, signature, metadata):
     else:
         return False
     expected = {0: "*i32", 1: output, 2: spare, 3: "i32", 4: "i32", 5: "i32", 6: "fp32", 7: "fp32"}
-    return metadata.name == "generate32_kernel" and output_ok and signature == expected
+    kernel_name = getattr(metadata, "kernel_name", None) or metadata.name
+    return (
+        (kernel_name == "generate32_kernel" or metadata.name == "generate32_kernel")
+        and output_ok
+        and signature == expected
+    )
 
 
 def _clone_function(function, globals):
@@ -148,31 +224,37 @@ def _clone_function(function, globals):
     return copied
 
 
-class _EntryFactory:
-    def __init__(self):
-        import torch
-        import torch_npu
-        from triton.runtime.driver import driver
+def build_custom_npu_launcher_base(transform_wrapper):
+    import torch
+    import torch_npu
+    from triton.runtime.driver import driver
 
-        base = driver.active.launcher_cls
-        method = base._make_launcher_stub_path
-        owner = method.__globals__
-        generate = owner["generate_npu_wrapper_src"]
-        stub = owner["make_npu_launcher_stub"]
-        build = stub.__globals__["_build_npu_ext"]
-        backend = build.__globals__["get_backend_func"]
-        torch_root = Path(torch.__file__).resolve().parent
-        npu_root = Path(torch_npu.__file__).resolve().parent
+    base = driver.active.launcher_cls
+    has_stub_method = hasattr(base, "_make_launcher_stub_path")
+    method = base._make_launcher_stub_path if has_stub_method else base.__init__
+    owner = method.__globals__
+    generate = owner["generate_npu_wrapper_src"]
+    stub = owner["make_npu_launcher_stub"]
+    build = stub.__globals__["_build_npu_ext"]
+    backend = build.__globals__["get_backend_func"]
+    torch_root = Path(torch.__file__).resolve().parent
+    npu_root = Path(torch_npu.__file__).resolve().parent
 
-        def private_backend(name, *args, **kwargs):
-            result = backend(name, *args, **kwargs)
-            if name == "get_cc_cmd":
-                result = (
-                    list(result)
-                    + list(backend("get_cc_cmd_npu_utils"))
-                    + [
-                        f"-I{torch_root / 'include'}",
-                        f"-I{torch_root / 'include/torch/csrc/api/include'}",
+    def private_backend(name, *args, **kwargs):
+        result = backend(name, *args, **kwargs)
+        if name == "get_cc_cmd":
+            is_pch = bool(args[0]) if args else bool(kwargs.get("build_pch", False))
+            extra = [
+                f"-I{torch_root / 'include'}",
+                f"-I{torch_root / 'include/torch/csrc/api/include'}",
+            ]
+            try:
+                extra = list(backend("get_cc_cmd_npu_utils")) + extra
+            except Exception:
+                pass
+            if not is_pch:
+                extra.extend(
+                    [
                         f"-L{torch_root / 'lib'}",
                         f"-Wl,-rpath,{torch_root / 'lib'}",
                         f"-Wl,-rpath,{npu_root / 'lib'}",
@@ -182,22 +264,46 @@ class _EntryFactory:
                         "-lc10",
                     ]
                 )
-            return result
+            result = list(result) + extra
+        return result
 
-        private_build = _clone_function(build, dict(build.__globals__, get_backend_func=private_backend))
-        private_stub = _clone_function(stub, dict(stub.__globals__, _build_npu_ext=private_build))
+    private_build = _clone_function(build, dict(build.__globals__, get_backend_func=private_backend))
+    private_stub = _clone_function(stub, dict(stub.__globals__, _build_npu_ext=private_build))
 
-        def private_generate(constants, signature, metadata):
-            return _prepare_source(generate(constants, signature, metadata))
+    def private_generate(constants, signature, metadata):
+        return transform_wrapper(generate(constants, signature, metadata), constants, signature, metadata)
 
-        private_method = _clone_function(
-            method,
-            dict(owner, generate_npu_wrapper_src=private_generate, make_npu_launcher_stub=private_stub),
-        )
+    private_method = _clone_function(
+        method,
+        dict(owner, generate_npu_wrapper_src=private_generate, make_npu_launcher_stub=private_stub),
+    )
 
-        class PrivateNPULauncher(base):
+    if has_stub_method:
+
+        class CustomNPULauncher(base):
             _make_launcher_stub_path = private_method
 
+    else:
+        import triton.backends.ascend.utils as ascend_utils
+
+        class CustomNPULauncher(base):
+            __init__ = private_method
+
+            def __call__(self, *args, **kwargs):
+                if not self.compile_only and not self.enable_msprof_register_tensor and not kwargs:
+                    profiler_registered = self.launch(*args)
+                    ascend_utils.TRITON_PROFILER_REGISTERED = profiler_registered == 1
+                    return None
+                return super().__call__(*args, **kwargs)
+
+    return CustomNPULauncher
+
+
+class _EntryFactory:
+    def __init__(self):
+        custom_base = build_custom_npu_launcher_base(_prepare_source)
+
+        class PrivateNPULauncher(custom_base):
             def __init__(self, src, metadata):
                 super().__init__(src, metadata)
                 self.launch = self.launch.__self__.launch_prepared
