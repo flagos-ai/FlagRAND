@@ -95,7 +95,7 @@ def generate_poisson(engine, out, lam: float, *, block_size=None, num_warps=None
         and requested_warps is None
         and requested_block_size is None
         and _capture is None
-        and get_vendor_info().vendor_name == "hygon"
+        and get_vendor_info().vendor_name in ("hygon", "nvidia")
         and getattr(engine, "_use_buffered", True)
     ):
         return _generate_hygon(engine, out, "poisson", lam=float(lam))
@@ -138,7 +138,7 @@ def generate_poisson(engine, out, lam: float, *, block_size=None, num_warps=None
             from flagrand.fused._internal.philox_poisson import launch_philox_poisson
 
             launch_philox_poisson(engine, out, threshold, aliases, first, size, block_size, num_warps, capture=_capture)
-        elif get_vendor_info().vendor_name == "hygon":
+        elif get_vendor_info().vendor_name in ("hygon", "nvidia"):
             from flagrand.fused._internal.philox_poisson_hygon import launch_philox_poisson
 
             launch_philox_poisson(engine, out, threshold, aliases, first, size, block_size, num_warps, capture=_capture)
@@ -189,7 +189,7 @@ def generate_poisson(engine, out, lam: float, *, block_size=None, num_warps=None
     elif (
         isinstance(engine, Mrg32k3aGenerator)
         and engine.nstreams % 2 == 0
-        and (n <= 262144 or get_vendor_info().vendor_name == "hygon")
+        and (n <= 262144 or get_vendor_info().vendor_name in ("hygon", "nvidia"))
     ):
         # Fusion removes a launch for short/medium calls. The C550 comparison
         # found the separate raw kernel faster at 1M/4M outputs, so retain it

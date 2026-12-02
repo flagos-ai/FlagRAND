@@ -25,6 +25,7 @@ class _LaunchEntry:
     parsed_options: object
     value_tokens: tuple[tuple[object, ...], ...]
     launch_metadata: object
+    zero_scratch: tuple[Any, bool, bool] | None = None
 
 
 @dataclass
@@ -201,6 +202,7 @@ class CachedKernelLauncher:
             parsed_options=parsed_options,
             value_tokens=value_tokens(values),
             launch_metadata=compiled.launch_metadata(grid3, stream, *values),
+            zero_scratch=_extract_zero_scratch(compiled.run),
         )
         self._entries.insert(0, entry)
         del self._entries[self._max_entries :]
@@ -225,20 +227,28 @@ class _PPUZeroScratchLaunch:
     pdl: bool
 
 
-def _prepare_ppu_zero_scratch(entry: _LaunchEntry, grid: tuple[int, int, int]) -> _PPUZeroScratchLaunch | None:
-    if get_vendor_info().vendor_name != "thead":
+def _extract_zero_scratch(launcher: Any) -> tuple[Any, bool, bool] | None:
+    vendor = get_vendor_info().vendor_name
+    if vendor == "thead":
+        launcher_type = import_module("triton.backends.ppu.driver").HggcLauncher
+    elif vendor == "nvidia":
+        launcher_type = import_module("triton.backends.nvidia.driver").CudaLauncher
+    else:
         return None
-    launcher = entry.compiled.run
-    launcher_type = import_module("triton.backends.ppu.driver").HggcLauncher
     if (
         isinstance(launcher, launcher_type)
         and launcher.global_scratch_size == 0
         and launcher.profile_scratch_size == 0
         and isinstance(launcher.launch, BuiltinFunctionType)
     ):
-        return _PPUZeroScratchLaunch(
-            entry, grid, launcher.launch, launcher.launch_cooperative_grid, launcher.launch_pdl
-        )
+        return (launcher.launch, launcher.launch_cooperative_grid, launcher.launch_pdl)
+    return None
+
+
+def _prepare_ppu_zero_scratch(entry: _LaunchEntry, grid: tuple[int, int, int]) -> _PPUZeroScratchLaunch | None:
+    zero = entry.zero_scratch if entry.zero_scratch is not None else _extract_zero_scratch(entry.compiled.run)
+    if zero is not None:
+        return _PPUZeroScratchLaunch(entry, grid, zero[0], zero[1], zero[2])
     return None
 
 
@@ -316,6 +326,25 @@ def _launch_entry(
 ) -> Any:
     compiled = entry.compiled
     stream = driver.active.get_current_stream(entry.device)
+    zero = entry.zero_scratch
+    if zero is not None:
+        zero[0](
+            grid[0],
+            grid[1],
+            grid[2],
+            stream,
+            compiled.function,
+            zero[1],
+            zero[2],
+            None,
+            None,
+            compiled.packed_metadata,
+            entry.launch_metadata,
+            None,
+            None,
+            *values,
+        )
+        return compiled
     compiled.run(
         grid[0],
         grid[1],

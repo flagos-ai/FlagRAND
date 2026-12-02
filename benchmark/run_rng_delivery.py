@@ -20,7 +20,7 @@ from benchmark.rng_delivery.config import (
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=PROFILES, default="smoke")
-    parser.add_argument("--platform", choices=("metax", "thead", "iluvatar", "hygon"), default="metax")
+    parser.add_argument("--platform", choices=("nvidia", "metax", "thead", "iluvatar", "hygon"), default="metax")
     parser.add_argument("--native-support", type=Path, default=os.environ.get("FLAGRAND_PPU_NATIVE_SUPPORT"))
     parser.add_argument("--distributions", default=None)
     parser.add_argument("--seed", type=int, default=20261020)
@@ -77,6 +77,8 @@ def main(argv=None):
             "conf/operators.yaml",
         )
     ]
+    if args.platform == "nvidia":
+        source += sorted((root / "benchmark/nvidia_matrix").glob("*.py"))
     if args.platform == "hygon":
         source += sorted((root / "benchmark/hygon_matrix").glob("*.py"))
     if args.platform == "thead":

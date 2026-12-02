@@ -38,8 +38,8 @@ def _add_words(ah, al, bh, bl):
 
 @triton.jit
 def _fold(high, low, C: tl.constexpr):
-    h, l = _multiply_words(high, C)
-    return _add_words(h, l, 0, low)
+    h, lo = _multiply_words(high, C)
+    return _add_words(h, lo, 0, low)
 
 
 @triton.jit
@@ -54,12 +54,12 @@ def _reduce(high, low, C: tl.constexpr, FOLDS: tl.constexpr):
 def _step(x0, x1, x2, y0, y1, y2):
     h0, l0 = _multiply_words(x1, 1403580)
     h1, l1 = _multiply_words((-209 - x0).to(tl.int32), 810728)
-    h, l = _add_words(h0, l0, h1, l1)
-    x = _reduce(h, l, 209, 2)
+    h, lo = _add_words(h0, l0, h1, l1)
+    x = _reduce(h, lo, 209, 2)
     h0, l0 = _multiply_words(y2, 527612)
     h1, l1 = _multiply_words((-22853 - y0).to(tl.int32), 1370589)
-    h, l = _add_words(h0, l0, h1, l1)
-    y = _reduce(h, l, 22853, 3)
+    h, lo = _add_words(h0, l0, h1, l1)
+    y = _reduce(h, lo, 22853, 3)
     z = (x - y).to(tl.int32)
     z = tl.where(_unsigned_less(y, x), z, z - 209).to(tl.int32)
     return z, x1, x2, x, y1, y2, y

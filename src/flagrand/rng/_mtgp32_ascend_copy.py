@@ -10,7 +10,7 @@ import struct
 from functools import lru_cache
 from pathlib import Path
 
-import torch
+import torch  # noqa: F401
 import torch_npu
 
 

@@ -4,7 +4,7 @@ import torch
 
 from ._mtgp32_hygon import generate_aligned
 from ._mtgp32_hygon_buffered import generate_buffered
-from ._mtgp32_hygon_shared import generate_shared
+from ._mtgp32_hygon_shared import generate_shared, tle
 from ._mtgp32_sequence import clear_chunk_cache
 
 
@@ -33,6 +33,6 @@ def generate(engine, out, api="raw32", *, mean=0.0, stddev=1.0, lam=10.0):
         words = n * (2 if f64 else 1)
     if n < 65536 or engine.offset % 256 or words % 256 or getattr(engine, "_chunk_cache", None) is not None:
         return generate_buffered(engine, out, api, mean=mean, stddev=stddev, lam=lam)
-    if n >= 1048576:
+    if n >= 1048576 and tle is not None:
         return generate_shared(engine, out, api, mean=mean, stddev=stddev, lam=lam, fused=not paired, num_warps=4)
     return generate_aligned(engine, out, api, mean=mean, stddev=stddev, lam=lam, num_warps=4, linear_table=True)

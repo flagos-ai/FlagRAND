@@ -1,6 +1,7 @@
-"""Copy cached MTGP outputs through the installed HIP runtime."""
+"""Copy cached MTGP outputs through the installed HIP or CUDA runtime."""
 
 import ctypes
+import ctypes.util
 import os
 import struct
 from functools import lru_cache
@@ -8,11 +9,30 @@ from pathlib import Path
 
 from triton.runtime.driver import driver
 
+from flagrand.runtime.backend import get_vendor_info
+
 
 @lru_cache(maxsize=1)
 def _copy_function():
-    library = ctypes.CDLL(str(Path(os.environ.get("DTK_HOME", "/opt/dtk")) / "lib/libamdhip64.so"))
-    function = library.hipMemcpyAsync
+    if get_vendor_info().vendor_name == "nvidia":
+        cuda_home = Path(os.environ.get("CUDA_HOME", "/usr/local/cuda"))
+        candidates = [
+            str(cuda_home / "lib64/libcudart.so"),
+            str(cuda_home / "targets/x86_64-linux/lib/libcudart.so"),
+            "/usr/local/cuda/lib64/libcudart.so",
+            "/usr/local/cuda/targets/x86_64-linux/lib/libcudart.so",
+        ]
+        found = ctypes.util.find_library("cudart")
+        if found:
+            candidates.append(found)
+        path = next((c for c in candidates if c and (c == found or Path(c).exists())), None)
+        if path is None:
+            raise FileNotFoundError("libcudart.so was not found")
+        library = ctypes.CDLL(path)
+        function = library.cudaMemcpyAsync
+    else:
+        library = ctypes.CDLL(str(Path(os.environ.get("DTK_HOME", "/opt/dtk")) / "lib/libamdhip64.so"))
+        function = library.hipMemcpyAsync
     function.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_void_p]
     function.restype = ctypes.c_int
     return library, function

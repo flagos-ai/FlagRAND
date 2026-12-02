@@ -25,7 +25,11 @@ if str(ROOT) not in sys.path:
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
-from benchmark.summary_json import aggregate_delivery_results, build_performance_statistics  # noqa: E402
+from benchmark.summary_json import (  # noqa: E402
+    ARITHMETIC_TARGET_PLATFORMS,
+    aggregate_delivery_results,
+    build_performance_statistics,
+)
 from tools.operator_registry import load_registry  # noqa: E402
 
 TIMEOUT = -100
@@ -197,8 +201,9 @@ def supported_operator_ids(selected_platform: str) -> set[str]:
         return set(ALL_DISTRIBUTIONS) | set(OPERATORS)
     if selected_platform == "nvidia":
         from benchmark.nvidia_matrix.config import ALL_DISTRIBUTIONS
+        from benchmark.rng_delivery.config import OPERATORS
 
-        return set(ALL_DISTRIBUTIONS)
+        return set(ALL_DISTRIBUTIONS) | set(OPERATORS)
     if selected_platform == "ascend-cann900":
         from benchmark.ascend_910c.config import ASCEND_910C_SUPPORTED_DISTRIBUTIONS
         from benchmark.rng_delivery.config import OPERATORS
@@ -490,10 +495,10 @@ def _performance_command(
             "--results-dir",
             str(raw_dir),
         ]
-        if config.platform in {"thead", "iluvatar", "hygon"}:
+        if config.platform in {"nvidia", "thead", "iluvatar", "hygon"}:
             command.extend(("--platform", config.platform))
         elif config.platform == "ascend-cann900":
-            command.extend(("--native-provider", "runtime"))
+            command.extend(("--native-provider", os.environ.get("FLAGRAND_ASCEND_NATIVE_PROVIDER", "aivec")))
         return command
     module = os.environ.get("FLAGRAND_PERF_MODULE", PERFORMANCE_MODULES[config.platform])
     profile = config.profile
@@ -661,11 +666,12 @@ def parse_performance_data(operator_id: str, result_file: Path, *, platform: str
         from benchmark.rng_delivery.config import OPERATORS
 
         if operator_id in OPERATORS:
-            mean_key = "arithmetic_mean" if platform in {"iluvatar", "thead"} else "geometric_mean"
+            use_arithmetic = platform in ARITHMETIC_TARGET_PLATFORMS | {"iluvatar", "thead"}
+            mean_key = "arithmetic_mean" if use_arithmetic else "geometric_mean"
             mean_value = (
                 (
                     sum(speedups) / len(speedups)
-                    if platform in {"iluvatar", "thead"}
+                    if use_arithmetic
                     else math.exp(sum(map(math.log, speedups)) / len(speedups))
                 )
                 if speedups
@@ -934,7 +940,7 @@ def main(argv: list[str] | None = None) -> int:
         "timestamp": ended_at.strftime("%Y-%m-%d %H:%M:%S"),
         "total_duration": str(duration).split(".", 1)[0],
         "env": env_info,
-        "result": aggregate_delivery_results(result),
+        "result": aggregate_delivery_results(result, platform=selected_platform),
         "profile": config.profile,
     }
     (config.output_dir / "api_summary.json").write_text(

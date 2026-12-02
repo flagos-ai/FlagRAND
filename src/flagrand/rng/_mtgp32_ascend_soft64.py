@@ -24,7 +24,6 @@ def normal_kernels():
     math = bind_bounded_math()
     from_words = math.from_words53
     log, sqrt, sincos = math.log, math.sqrt, math.sincos_turns
-    mul_scaled, pack = math.mul_scaled, math.pack_binary64
 
     def radius(RAW, R, P, B: tl.constexpr):
         i = tl.program_id(0) * B + tl.arange(0, B)

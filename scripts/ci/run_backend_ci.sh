@@ -106,7 +106,7 @@ RUNNER_ARGS=(
 if [[ -n "$OPERATOR" ]]; then
     RUNNER_ARGS+=(--ops "$OPERATOR")
 else
-    RUNNER_ARGS+=(--stages stable)
+    RUNNER_ARGS+=(--stages "${FLAGRAND_STAGES:-stable}")
 fi
 
 run_capture "$LOG_DIR/unified-runner.log" \

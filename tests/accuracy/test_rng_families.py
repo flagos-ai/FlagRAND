@@ -20,8 +20,8 @@ from flagrand import curand
 from flagrand.runtime import current_vendor
 
 pytestmark = pytest.mark.skipif(
-    not torch.cuda.is_available() or current_vendor() not in {"metax", "thead", "iluvatar", "hygon"},
-    reason="A MetaX, PPU, CoreX or Hygon CUDA-compatible runtime is required",
+    not torch.cuda.is_available() or current_vendor() not in {"nvidia", "metax", "thead", "iluvatar", "hygon"},
+    reason="An NVIDIA, MetaX, PPU, CoreX or Hygon CUDA-compatible runtime is required",
 )
 metax_only = pytest.mark.skipif(current_vendor() != "metax", reason="This test exercises a MetaX-specific path")
 CASES = [
@@ -738,6 +738,10 @@ def test_mtgp32_mixed_api_raw_cache_and_state(record_property, first_api, first_
     ],
 )
 @pytest.mark.parametrize("seed", [73, 20261020])
+@pytest.mark.skipif(
+    current_vendor() not in {"metax", "thead"},
+    reason="Two-stage FP64 workspace is only enabled on MetaX and PPU",
+)
 def test_xorwow_two_stage_state_and_workspace(api, seed, record_property):
     """Large complete rows preserve the fused sequence after small calls and stream switches."""
     generator = curand.create_generator("xorwow", seed=seed)

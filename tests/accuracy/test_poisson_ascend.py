@@ -6,12 +6,12 @@ import torch
 
 torch_npu = pytest.importorskip("torch_npu")
 
-from benchmark.hygon_matrix.reference import words
-from benchmark.rng_delivery.cases import validate_output
-from benchmark.rng_delivery.config import parameter_values
-from flagrand import curand
-from flagrand.rng._poisson_table import poisson_alias_table
-from flagrand.rng._xorwow.reference import generate_raw, seed_words, signed_rows
+from benchmark.hygon_matrix.reference import words  # noqa: E402
+from benchmark.rng_delivery.cases import validate_output  # noqa: E402
+from benchmark.rng_delivery.config import parameter_values  # noqa: E402
+from flagrand import curand  # noqa: E402
+from flagrand.rng._poisson_table import poisson_alias_table  # noqa: E402
+from flagrand.rng._xorwow.reference import generate_raw, seed_words, signed_rows  # noqa: E402
 
 pytestmark = [
     pytest.mark.accuracy,

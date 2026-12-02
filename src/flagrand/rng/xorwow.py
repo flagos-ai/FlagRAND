@@ -20,11 +20,32 @@ from ._xorwow.profiles import launch_profile
 from ._xorwow.two_stage import generate_two_stage, supports_two_stage
 
 
+def _cuda_launch_config(n, distribution, dtype):
+    f64 = dtype == torch.float64
+    if n <= 4096:
+        return dict(block=128, num_warps=2, rounds=1, num_stages=1, aligned=False, index32=True, math_mode="native")
+    if distribution in ("raw32", "uniform"):
+        return dict(block=256, num_warps=4, rounds=4, num_stages=1, aligned=True, index32=True, math_mode="native")
+    return dict(
+        block=256,
+        num_warps=4,
+        rounds=1 if f64 else 4,
+        num_stages=1,
+        aligned=True,
+        index32=True,
+        math_mode="native",
+    )
+
+
 @lru_cache(maxsize=128)
 def _launch_context(requested_backend, device, n, distribution, dtype):
     """Resolve stable device and shape metadata outside the repeated launch."""
     backend = resolve_backend(requested_backend, device)
-    config = {} if backend == "cuda" else launch_profile(backend, n, distribution, dtype)["config"]
+    config = (
+        _cuda_launch_config(n, distribution, dtype)
+        if backend == "cuda"
+        else launch_profile(backend, n, distribution, dtype)["config"]
+    )
     return backend, config
 
 
@@ -33,7 +54,7 @@ def _prepared_launch_context(device, n, nstreams, distribution, dtype, mean, mea
     # Signed-zero tokens prevent numeric equality from merging distinct IEEE
     # parameters; float bits are constructed only when preparing a new plan.
     backend, config = _launch_context("auto", device, n, distribution, dtype)
-    if backend not in ("thead", "iluvatar") or (backend == "iluvatar" and dtype == torch.float64):
+    if backend not in ("thead", "iluvatar", "cuda", "hygon") or (backend == "iluvatar" and dtype == torch.float64):
         return None
     if supports_two_stage(backend, n, nstreams, distribution, dtype, config):
         return None
@@ -67,6 +88,14 @@ class XorwowGenerator:
     _state_seed: int | None = field(default=None, init=False, repr=False)
     _state_offset: int | None = field(default=None, init=False, repr=False)
     _distribution_workspaces: dict = field(default_factory=dict, init=False, repr=False)
+    _recent_plan: tuple | None = field(default=None, init=False, repr=False)
+    _ascend_normal64_window: object | None = field(default=None, init=False, repr=False)
+    _ascend_fast_plan: object | None = field(default=None, init=False, repr=False)
+
+    def _sync_ascend_window(self) -> None:
+        window = self._ascend_normal64_window
+        if window is not None:
+            window.sync_state()
 
     @property
     def dimensions(self) -> None:
@@ -74,6 +103,7 @@ class XorwowGenerator:
 
     @property
     def state(self) -> torch.Tensor | None:
+        self._sync_ascend_window()
         return self._state
 
     def reset(self, *, seed: int | None = None, offset: int = 0) -> None:
@@ -83,6 +113,9 @@ class XorwowGenerator:
         self._state = None
         self._state_seed = None
         self._state_offset = None
+        self._recent_plan = None
+        self._ascend_normal64_window = None
+        self._ascend_fast_plan = None
         self._distribution_workspaces.clear()
 
     def _distribution_workspace(self, n, device):
@@ -100,6 +133,7 @@ class XorwowGenerator:
 
     def ensure_state(self, device, *, backend: str = "auto") -> torch.Tensor:
         if self._state is None or self.seed != self._state_seed or self.offset != self._state_offset:
+            self._ascend_normal64_window = None
             self._state = create_state(self.nstreams, self.seed, device=device)
             remaining = int(self.offset)
             # Whole stream rows preserve the original interleaving while
@@ -112,8 +146,10 @@ class XorwowGenerator:
                 remaining -= count
             self._state_seed = self.seed
             self._state_offset = self.offset
-        elif self._state.device != torch.device(device):
-            self._state = self._state.to(device=device)
+        else:
+            self._sync_ascend_window()
+            if self._state.device != torch.device(device):
+                self._state = self._state.to(device=device)
         return self._state
 
     def generate(
@@ -174,21 +210,68 @@ class XorwowGenerator:
         n = out.numel()
         if n == 0:
             return out
+        if out.device.type == "npu" and not kwargs:
+            from ._xorwow_ascend import generate_ascend
+
+            return generate_ascend(self, out, distribution, mean=mean, stddev=stddev)
         prepared = None
+        consumed = None
         if not kwargs:
-            prepared = _prepared_launch_context(
-                out.device,
-                n,
-                self.nstreams,
-                distribution,
-                out.dtype,
-                mean,
-                math.copysign(1.0, mean),
-                stddev,
-                math.copysign(1.0, stddev),
-            )
+            recent = self._recent_plan
+            if (
+                recent is not None
+                and recent[0] == out.device
+                and recent[1] == n
+                and recent[2] == self.nstreams
+                and recent[3] == distribution
+                and recent[4] == out.dtype
+                and type(mean) is float
+                and type(stddev) is float
+                and recent[5] is mean
+                and recent[6] is stddev
+            ):
+                prepared = recent[7]
+                consumed = recent[8]
+            else:
+                prepared = _prepared_launch_context(
+                    out.device,
+                    n,
+                    self.nstreams,
+                    distribution,
+                    out.dtype,
+                    mean,
+                    math.copysign(1.0, mean),
+                    stddev,
+                    math.copysign(1.0, stddev),
+                )
+                if distribution in ("normal", "lognormal"):
+                    rows, tail = divmod(n, 2 * self.nstreams)
+                    pairs = rows * self.nstreams + min(tail, self.nstreams)
+                    consumed = pairs * (4 if out.dtype == torch.float64 else 2)
+                else:
+                    consumed = n * (2 if distribution == "uniform" and out.dtype == torch.float64 else 1)
+                if type(mean) is float and type(stddev) is float:
+                    self._recent_plan = (
+                        out.device,
+                        n,
+                        self.nstreams,
+                        distribution,
+                        out.dtype,
+                        mean,
+                        stddev,
+                        prepared,
+                        consumed,
+                    )
         if prepared is not None:
-            prepared.launch(self.ensure_state(out.device, backend=prepared.backend), out)
+            state = self._state
+            if (
+                state is None
+                or self.seed != self._state_seed
+                or self.offset != self._state_offset
+                or state.device != out.device
+            ):
+                state = self.ensure_state(out.device, backend=prepared.backend)
+            prepared.launch(state, out)
         else:
             options = dict(kwargs)
             backend, base_config = _launch_context(
@@ -214,12 +297,13 @@ class XorwowGenerator:
                     backend=backend,
                     **config,
                 )
-        if distribution in ("normal", "lognormal"):
-            rows, tail = divmod(n, 2 * self.nstreams)
-            pairs = rows * self.nstreams + min(tail, self.nstreams)
-            consumed = pairs * (4 if out.dtype == torch.float64 else 2)
-        else:
-            consumed = n * (2 if distribution == "uniform" and out.dtype == torch.float64 else 1)
+        if consumed is None:
+            if distribution in ("normal", "lognormal"):
+                rows, tail = divmod(n, 2 * self.nstreams)
+                pairs = rows * self.nstreams + min(tail, self.nstreams)
+                consumed = pairs * (4 if out.dtype == torch.float64 else 2)
+            else:
+                consumed = n * (2 if distribution == "uniform" and out.dtype == torch.float64 else 1)
         self.offset += consumed
         self._state_offset = self.offset
         return out

@@ -1,7 +1,7 @@
 """Load the PPU Tensor/Stream copy binding on its first buffered use."""
 
-from functools import lru_cache
 import os
+from functools import lru_cache
 from pathlib import Path
 
 

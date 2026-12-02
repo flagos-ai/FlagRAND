@@ -20,6 +20,7 @@ class Entry:
 
 @dataclass
 class Plan:
+    backend: str
     config: tuple
     state: object
     mean: object
@@ -48,11 +49,12 @@ def generate(engine, out, distribution, *, seed=None, offset=None, mean=0.0, std
         and engine.offset == engine._state_offset
     ):
         state = engine.ensure_state(device)
-        if engine._resolve_backend(device, "auto", True) != "hygon":
+        backend = engine._resolve_backend(device, "auto", True)
+        if backend not in ("hygon", "cuda"):
             return engine._generate_slow(out, distribution, mean=mean, stddev=stddev)
         # Identity also distinguishes +0.0 from -0.0 without computing bits
         # on each call. Equal newly constructed parameters build a new plan.
-        plan = Plan(config, state, mean, stddev)
+        plan = Plan(backend, config, state, mean, stddev)
         engine._hygon_plan = plan
     f64 = dtype == torch.float64
     paired = distribution >= 2
@@ -79,9 +81,9 @@ def generate(engine, out, distribution, *, seed=None, offset=None, mean=0.0, std
         from .mrg32k3a import _launch_spec, _launcher
 
         grid, parameters, constants, options = _launch_spec(
-            "hygon", n, engine.nstreams, distribution, f64, has_spare, mean, stddev, {}
+            plan.backend, n, engine.nstreams, distribution, f64, has_spare, mean, stddev, {}
         )
-        entry = Entry(prepare_hygon(_launcher("hygon", paired), grid), parameters, constants, options)
+        entry = Entry(prepare_hygon(_launcher(plan.backend, paired), grid), parameters, constants, options)
         plan.entries[signature] = entry
     if paired:
         arguments = (state, out, spare, n, engine._cursor, spare_index) + entry.parameters

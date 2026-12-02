@@ -16,6 +16,9 @@ case "$BACKEND" in
         export LD_LIBRARY_PATH="$CUDA_HOME/lib64:${LD_LIBRARY_PATH:-}"
         export LIBRARY_PATH="$CUDA_HOME/lib64:${LIBRARY_PATH:-}"
         export CPATH="$CUDA_HOME/include${CPATH:+:$CPATH}"
+        if [[ -z "${TRITON_LIBCUDA_PATH:-}" && -f "/.singularity.d/libs/libcuda.so.1" ]]; then
+            export TRITON_LIBCUDA_PATH="/.singularity.d/libs"
+        fi
         export FLAGRAND_VENDOR=nvidia
         ;;
     metax|muxi|maca)

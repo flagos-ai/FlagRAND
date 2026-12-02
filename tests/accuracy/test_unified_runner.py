@@ -278,7 +278,7 @@ def test_platform_capabilities_come_from_benchmark_configs() -> None:
     assert supported_operator_ids("metax") == supported_operator_ids("thead")
     from benchmark.nvidia_matrix.config import ALL_DISTRIBUTIONS
 
-    assert supported_operator_ids("nvidia") == set(ALL_DISTRIBUTIONS)
+    assert supported_operator_ids("nvidia") == set(ALL_DISTRIBUTIONS) | set(OPERATORS)
 
 
 def test_corex_family_selection_and_command_keep_current_16_apis(tmp_path) -> None:
@@ -322,7 +322,7 @@ def test_corex_family_selection_and_command_keep_current_16_apis(tmp_path) -> No
         assert [path.name for path in _accuracy_test_paths(operator, "iluvatar")] == ["test_rng_families.py"]
 
 
-@pytest.mark.parametrize("platform, count", [("iluvatar", 20), ("thead", 32)])
+@pytest.mark.parametrize("platform, count", [("iluvatar", 20), ("thead", 32), ("nvidia", 32)])
 def test_all_four_generator_groups_include_philox_and_keep_its_benchmark_route(tmp_path, platform, count):
     from benchmark.rng_delivery.config import APIS, OPERATORS
 
@@ -338,10 +338,15 @@ def test_all_four_generator_groups_include_philox_and_keep_its_benchmark_route(t
     assert len(selected) == len(selected_ids) == count
     assert selected_ids == supported_operator_ids(platform)
     config = RunnerConfig(tmp_path, platform, "acceptance", False, 30)
+    expected_philox_module = {
+        "iluvatar": "benchmark.run_corex",
+        "thead": "benchmark.run_ppu",
+        "nvidia": "benchmark.run_nvidia",
+    }[platform]
     for operator_id in selected_ids & set(APIS):
         assert operator_id not in OPERATORS
         command = _performance_command(0, operator_id, tmp_path, config)
-        assert command[2] == ("benchmark.run_corex" if platform == "iluvatar" else "benchmark.run_ppu")
+        assert command[2] == expected_philox_module
     assert "philox_poisson" in selected_ids
 
 

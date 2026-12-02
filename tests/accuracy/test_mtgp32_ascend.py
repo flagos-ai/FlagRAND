@@ -6,10 +6,10 @@ import torch
 
 torch_npu = pytest.importorskip("torch_npu")
 
-from benchmark.rng_delivery.cases import DTYPES, invoke, validate_output
-from benchmark.rng_delivery.config import OPERATORS, parameter_values, split_operator
-from flagrand import curand
-from flagrand.rng._mtgp32_reference import generate_reference
+from benchmark.rng_delivery.cases import DTYPES, invoke, validate_output  # noqa: E402
+from benchmark.rng_delivery.config import OPERATORS, parameter_values, split_operator  # noqa: E402
+from flagrand import curand  # noqa: E402
+from flagrand.rng._mtgp32_reference import generate_reference  # noqa: E402
 
 pytestmark = [
     pytest.mark.accuracy,

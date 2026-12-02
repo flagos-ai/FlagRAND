@@ -9,6 +9,14 @@ from benchmark.ppu_matrix.probe import CALL_MARKER, ENV_MARKER, RESULT_MARKER
 
 
 def native_provider(platform, engine=None, api=None):
+    if platform == "nvidia":
+        from benchmark.nvidia_matrix.curand import (
+            NvidiaCurandGenerator,
+            nvidia_curand_library_path,
+            nvidia_curand_version,
+        )
+
+        return "nvidia_curand", NvidiaCurandGenerator, nvidia_curand_library_path, nvidia_curand_version
     if platform == "hygon":
         from benchmark.hygon_matrix.baseline import HiprandGenerator, hiprand_library_path, hiprand_version
 

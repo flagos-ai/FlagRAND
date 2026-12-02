@@ -15,8 +15,8 @@ from ._mrg32k3a_ascend_store import _store_rotation
 
 @triton.jit
 def _fold(high, low, C: tl.constexpr):
-    h, l = _multiply_words(high, C)
-    return _add_words(h, l, 0, low)
+    h, lo = _multiply_words(high, C)
+    return _add_words(h, lo, 0, low)
 
 
 @triton.jit
