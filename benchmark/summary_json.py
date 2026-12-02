@@ -34,7 +34,16 @@ DELIVERY_OPERATORS = (
     ("LOGNORMAL", ("lognormal_f32", "lognormal_f64")),
 )
 
-ARITHMETIC_TARGET_PLATFORMS = {"ascend", "huawei_ascend_910c", "hygon", "hygon_dtk_hip"}
+ARITHMETIC_TARGET_PLATFORMS = {
+    "ascend",
+    "ascend-cann900",
+    "huawei_ascend_910c",
+    "hygon",
+    "hygon_dtk_hip",
+    "nvidia",
+    "nvidia_h20_cuda",
+}
+STRICT_TARGET_PLATFORMS = {"ascend", "ascend-cann900", "huawei_ascend_910c", "hygon", "hygon_dtk_hip"}
 
 
 def write_summary_json(
@@ -146,7 +155,7 @@ def _aggregate_families(
                 selected,
                 operators,
                 arithmetic=platform in ARITHMETIC_TARGET_PLATFORMS | {"iluvatar", "thead"},
-                strict_target=platform in ARITHMETIC_TARGET_PLATFORMS,
+                strict_target=platform in STRICT_TARGET_PLATFORMS,
             )
     return result
 
@@ -225,7 +234,8 @@ def _aggregate_family_result(name, api_results, expected_operators, *, arithmeti
             "data": data,
             "test_case": name,
             "aggregation": (
-                "API arithmetic mean over recorded shape-parameter points; family arithmetic mean gives each API equal weight"
+                "API arithmetic mean over recorded shape-parameter points; "
+                "family arithmetic mean gives each API equal weight"
                 if arithmetic
                 else "speedup: arithmetic over recorded points; geometric_mean: equal weight per API"
             ),

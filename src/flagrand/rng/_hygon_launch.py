@@ -13,6 +13,8 @@ class Call:
     compiled: object
     run: object
     cooperative: bool
+    pdl: bool
+    cuda_abi: bool
     function: object
     metadata: object
     launch_metadata: object
@@ -46,9 +48,25 @@ class HygonPreparedLaunch:
             and runtime.add_stages_inspection_hook is None
             and kernel.launch_metadata is None
         ):
+            stream = call.stream_reader(call.device)
+            if call.cuda_abi:
+                call.run(
+                    *self.grid,
+                    stream,
+                    call.function,
+                    call.cooperative,
+                    call.pdl,
+                    None,
+                    None,
+                    call.metadata,
+                    call.launch_metadata,
+                    None,
+                    None,
+                    *(args + constants),
+                )
+                return call.compiled
             # HCU's HIPLauncher prepends cooperative-grid and profile-scratch
             # arguments. Tensor conversion remains in the original C launcher.
-            stream = call.stream_reader(call.device)
             call.run(
                 call.cooperative,
                 *self.grid,
@@ -67,11 +85,19 @@ class HygonPreparedLaunch:
         entry = self.prepared._entry
         if entry is not None:
             launch = compiled.run
-            if launch.profile_scratch_size == 0 and isinstance(launch.launch, BuiltinFunctionType):
+            cuda_abi = hasattr(launch, "launch_pdl")
+            zero_scratch = (
+                launch.global_scratch_size == 0 and launch.profile_scratch_size == 0
+                if cuda_abi
+                else launch.profile_scratch_size == 0
+            )
+            if zero_scratch and isinstance(launch.launch, BuiltinFunctionType):
                 self.call = Call(
                     compiled,
                     launch.launch,
                     launch.launch_cooperative_grid,
+                    getattr(launch, "launch_pdl", False),
+                    cuda_abi,
                     compiled.function,
                     compiled.packed_metadata,
                     entry.launch_metadata,

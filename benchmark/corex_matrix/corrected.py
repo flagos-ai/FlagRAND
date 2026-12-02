@@ -114,7 +114,10 @@ class CorexCorrectedGenerator:
             "rng_type": self.rng_type,
             "state_count": 200 if self.rng_type == 141 else 32768,
             "threads_per_block": 256,
-            "parameter_state_scope": "Independent API/mean/stddev/lambda positions from the same seed; no cross-parameter independence claim",
+            "parameter_state_scope": (
+                "Independent API/mean/stddev/lambda positions from the same seed; "
+                "no cross-parameter independence claim"
+            ),
             "mtgp_tail_policy": "Retain remaining 256-lane Poisson outputs only inside the same lambda context",
             "mrg": "Exact SDK host initialization, portable SDK integer-fold recurrence; explicit FP32 mapping",
             "poisson": "CPU long-double PMF + uint32 Walker alias; two raw calls per output",

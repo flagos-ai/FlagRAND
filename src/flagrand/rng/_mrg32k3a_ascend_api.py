@@ -32,16 +32,19 @@ class _Plan:
 
 @lru_cache(maxsize=2)
 def _launcher(f64):
+    from ._mrg32k3a_ascend_stream import create_driver_view
+
     entry_factory = None
     if f64:
         from ._mrg32k3a_ascend_soft64 import uniform64_kernel
+        from ._xorwow_ascend import create_ascend_queue_entry_factory
 
+        entry_factory = create_ascend_queue_entry_factory()
         kernel = uniform64_kernel()
         names = ("S", "BLOCK", "CURSOR_ALIGNED")
     else:
         from ._mrg32k3a_ascend_active import generate32_kernel
         from ._mrg32k3a_ascend_launcher import create_entry_factory
-        from ._mrg32k3a_ascend_stream import create_driver_view
 
         entry_factory = create_entry_factory()
         kernel = generate32_kernel
@@ -62,8 +65,7 @@ def _launcher(f64):
         option_names=("num_warps", "enable_fp_fusion", "sync_solver"),
         entry_factory=entry_factory,
     )
-    if not f64:
-        launcher.driver = create_driver_view(launcher.driver)
+    launcher.driver = create_driver_view(launcher.driver)
     return launcher
 
 

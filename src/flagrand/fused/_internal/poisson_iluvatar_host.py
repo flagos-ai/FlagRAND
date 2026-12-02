@@ -3,7 +3,6 @@
 import os
 from dataclasses import dataclass, field
 
-import torch
 from triton.runtime.driver import driver
 from triton.runtime.jit import compute_spec_key, mangle_type
 

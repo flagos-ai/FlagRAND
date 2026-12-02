@@ -62,12 +62,9 @@ def generate_poisson(handle, out, lam, **kwargs):
     if entry is None:
 
         def capture(launcher, grid, args, constants, options, compiled):
-            if mrg:
-                from flagrand.rng._hygon_launch import prepare_hygon
+            from flagrand.rng._hygon_launch import prepare_hygon
 
-                bound = prepare_hygon(launcher, grid)
-            else:
-                bound = launcher.prepare(grid)
+            bound = prepare_hygon(launcher, grid)
             context.entries[key] = Entry(bound, args, constants, options, object())
 
         _base_poisson(engine, out, lam, _capture=capture)

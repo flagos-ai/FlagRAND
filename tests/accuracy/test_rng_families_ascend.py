@@ -5,10 +5,10 @@ import torch
 
 torch_npu = pytest.importorskip("torch_npu")
 
-from benchmark.rng_delivery.cases import DTYPES, invoke, validate_output
-from benchmark.rng_delivery.config import OPERATORS, parameter_values, split_operator
-from flagrand import curand
-from flagrand.rng._mrg32k3a_math import initial_states, reference_step
+from benchmark.rng_delivery.cases import DTYPES, invoke, validate_output  # noqa: E402
+from benchmark.rng_delivery.config import OPERATORS, parameter_values, split_operator  # noqa: E402
+from flagrand import curand  # noqa: E402
+from flagrand.rng._mrg32k3a_math import initial_states, reference_step  # noqa: E402
 
 pytestmark = [
     pytest.mark.accuracy,
@@ -113,3 +113,55 @@ def test_mrg_normal64_lookahead_window_continuation(lognormal):
     assert torch.equal(whole.engine._state.cpu(), split.engine._state.cpu())
     assert whole.engine.offset == split.engine.offset
     assert whole.engine._cursor == split.engine._cursor
+
+
+@pytest.mark.parametrize(
+    "lognormal",
+    [
+        pytest.param(False, marks=pytest.mark.xorwow_normal_f64, id="normal"),
+        pytest.param(True, marks=pytest.mark.xorwow_lognormal_f64, id="lognormal"),
+    ],
+)
+def test_xorwow_normal64_window_and_mixed_continuation(lognormal):
+    from flagrand.rng._xorwow_ascend import _generate_soft64_staged
+    from flagrand.rng.xorwow import XorwowGenerator
+
+    cand = curand.CurandGenerator(curand.CURAND_RNG_PSEUDO_XORWOW, XorwowGenerator(seed=202611, nstreams=512))
+    ref_eng = XorwowGenerator(seed=202611, nstreams=512)
+    ref = curand.CurandGenerator(curand.CURAND_RNG_PSEUDO_XORWOW, ref_eng)
+    generate = curand.generate_lognormal_double if lognormal else curand.generate_normal_double
+
+    raw_c = torch.empty(64, dtype=torch.int32, device="npu")
+    raw_r = torch.empty(64, dtype=torch.int32, device="npu")
+    curand.generate(cand, raw_c)
+    curand.generate(ref, raw_r)
+    assert torch.equal(raw_c.cpu(), raw_r.cpu())
+
+    for step in range(5):
+        out_c = torch.empty(64, dtype=torch.float64, device="npu")
+        out_r = torch.empty(64, dtype=torch.float64, device="npu")
+        generate(cand, out_c)
+        _generate_soft64_staged(ref_eng, ref_eng.ensure_state("npu", backend="ascend"), out_r, lognormal)
+        assert torch.equal(out_c.cpu().view(torch.int32), out_r.cpu().view(torch.int32))
+        if step == 1:
+            assert torch.equal(cand.engine.state.cpu(), ref_eng.state.cpu())
+
+    curand.generate(cand, raw_c)
+    curand.generate(ref, raw_r)
+    assert torch.equal(raw_c.cpu(), raw_r.cpu())
+    assert torch.equal(cand.engine.state.cpu(), ref_eng.state.cpu())
+
+    pois_c = torch.empty(64, dtype=torch.int32, device="npu")
+    pois_r = torch.empty(64, dtype=torch.int32, device="npu")
+    generate(cand, torch.empty(32, dtype=torch.float64, device="npu"))
+    _generate_soft64_staged(
+        ref_eng,
+        ref_eng.ensure_state("npu", backend="ascend"),
+        torch.empty(32, dtype=torch.float64, device="npu"),
+        lognormal,
+    )
+    curand.generate_poisson(cand, pois_c, 10.0)
+    curand.generate_poisson(ref, pois_r, 10.0)
+    assert torch.equal(pois_c.cpu(), pois_r.cpu())
+    assert torch.equal(cand.engine.state.cpu(), ref_eng.state.cpu())
+    assert cand.engine.offset == ref_eng.offset

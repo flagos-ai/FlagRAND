@@ -118,7 +118,7 @@ def launch_mrg32k3a_poisson(engine, out, threshold, aliases, first, size, block_
         prepared = _prepared_launch(out.device, n, engine.nstreams, first, size, block_size, num_warps)
         prepared.launch(state, out, threshold, aliases, engine._cursor)
         return out
-    if get_vendor_info().vendor_name == "hygon":
+    if get_vendor_info().vendor_name in ("hygon", "nvidia"):
         launcher = _launcher()
         grid = (triton.cdiv(min(n, engine.nstreams // 2), block_size),)
         args = (state, out, threshold, aliases, n, engine._cursor)

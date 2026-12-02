@@ -2,14 +2,18 @@
 
 import torch
 import triton
-import triton.experimental.tle.language as tle
 import triton.language as tl
+
+try:
+    import triton.experimental.tle.language as tle
+except ImportError:
+    tle = None
 
 from flagrand.runtime.compiled_launcher import CachedKernelLauncher
 from flagrand.runtime.specialization import integer_specialization_key
 
 from ._hygon_launch import prepare_hygon
-from ._mtgp32_data import MTGP32_BLOCK_SIZE, MTGP32_MASK, MTGP32_STATE_MASK, MTGPDC_N
+from ._mtgp32_fused import _sample_alias, _uniform32, _uniform64, exp64, log_unit64, sincos_turns, sqrt_radial64
 from ._mtgp32_hygon import _plan, _Stage
 from ._mtgp32_kernel import _mtgp32_recurrence
 from ._mtgp32_linear_table import _linear_table_value, _load_linear_table_basis, _temper_linear
@@ -81,8 +85,6 @@ _shared_raw_launcher = CachedKernelLauncher(
     _shared_raw_kernel,
     constexpr_names=("N_STATES", "BLOCK_SIZE", "STATE_MASK", "MASK", "N_RECUR", "LINEAR_TABLE"),
 )
-
-from ._mtgp32_fused import _sample_alias, _uniform32, _uniform64, exp64, log_unit64, sincos_turns, sqrt_radial64
 
 
 @triton.jit(do_not_specialize=["START_BLOCK", "BLOCK_COUNT", "N", "MU_BITS", "SIGMA_BITS"])

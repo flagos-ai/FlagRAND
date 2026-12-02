@@ -94,8 +94,9 @@ def main():
             # device registration object, and -lhggcrt1. Keep that entire argv;
             # -Xcompiler has already supplied -fPIC to both host object stages.
             argv.insert(1, "-shared")
-        result = subprocess.run(argv, cwd=work, capture_output=True, text=True,
-                                env={**os.environ, **dryrun_environment})
+        result = subprocess.run(
+            argv, cwd=work, capture_output=True, text=True, env={**os.environ, **dryrun_environment}
+        )
         prefix = f"stage-{index:02d}"
         (work / (prefix + ".stdout")).write_text(result.stdout)
         (work / (prefix + ".stderr")).write_text(result.stderr)

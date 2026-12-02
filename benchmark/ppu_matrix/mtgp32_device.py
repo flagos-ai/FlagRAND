@@ -127,7 +127,9 @@ class Mtgp32DeviceGenerator:
             "poisson_large_lambda": "unchanged SDK rounded-normal approximation for lambda >= 1000",
             "library_path": mtgp32_device_library_path(),
             "library_sha256": hashlib.sha256(Path(mtgp32_device_library_path()).read_bytes()).hexdigest(),
-            "version_scope": "library_version records installed acRAND; device headers are identified by build.json SHA256",
+            "version_scope": (
+                "library_version records installed acRAND; device headers are identified by build.json SHA256"
+            ),
         }
 
     def close(self):

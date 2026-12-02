@@ -21,6 +21,7 @@ class NvidiaCurandGenerator:
         seed: int,
         offset: int = 0,
         library_path: str | None = None,
+        rng_type: int = CURAND_RNG_PSEUDO_PHILOX4_32_10,
     ) -> None:
         seed_value = int(seed)
         offset_value = int(offset)
@@ -34,7 +35,7 @@ class NvidiaCurandGenerator:
         _check(
             self._lib.curandCreateGenerator(
                 ctypes.byref(self._handle),
-                CURAND_RNG_PSEUDO_PHILOX4_32_10,
+                int(rng_type),
             ),
             "curandCreateGenerator",
         )
@@ -48,13 +49,14 @@ class NvidiaCurandGenerator:
                 ),
                 "curandSetPseudoRandomGeneratorSeed",
             )
-            _check(
-                self._lib.curandSetGeneratorOffset(
-                    self._handle,
-                    ctypes.c_ulonglong(offset_value),
-                ),
-                "curandSetGeneratorOffset",
-            )
+            if offset_value or int(rng_type) != 141:
+                _check(
+                    self._lib.curandSetGeneratorOffset(
+                        self._handle,
+                        ctypes.c_ulonglong(offset_value),
+                    ),
+                    "curandSetGeneratorOffset",
+                )
         except Exception:
             self.close()
             raise
@@ -66,6 +68,7 @@ class NvidiaCurandGenerator:
         *,
         mean: float = 0.0,
         stddev: float = 1.0,
+        lam: float = 10.0,
     ) -> None:
         if output.device.type != "cuda" or not output.is_contiguous():
             raise ValueError("NVIDIA cuRAND: output must be a contiguous CUDA tensor.")
@@ -75,7 +78,11 @@ class NvidiaCurandGenerator:
         ptr = ctypes.c_void_p(output.data_ptr())
         n = ctypes.c_size_t(output.numel())
 
-        if distribution == "raw32":
+        if distribution == "poisson":
+            _require_dtype(output, torch.int32, distribution)
+            status = self._lib.curandGeneratePoisson(self._handle, ptr, n, ctypes.c_double(lam))
+            _check(status, "curandGeneratePoisson")
+        elif distribution == "raw32":
             _require_dtype(output, torch.int32, distribution)
             status = self._lib.curandGenerate(self._handle, ptr, n)
             _check(status, "curandGenerate")
@@ -255,6 +262,13 @@ def _bind_signatures(library: ctypes.CDLL) -> None:
         ctypes.c_double,
     ]
     library.curandGenerateLogNormalDouble.restype = ctypes.c_int
+    library.curandGeneratePoisson.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+        ctypes.c_double,
+    ]
+    library.curandGeneratePoisson.restype = ctypes.c_int
 
 
 def _require_dtype(output: torch.Tensor, dtype: torch.dtype, distribution: str) -> None:

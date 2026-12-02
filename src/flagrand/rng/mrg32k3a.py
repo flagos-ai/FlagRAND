@@ -386,7 +386,7 @@ def _launch_spec(backend, n, nstreams, distribution, f64, has_spare, mean, stdde
     if corex_f32:
         active_streams = (n - int(has_spare) + 1) // 2 if distribution >= 2 else n
         corex_small = active_streams < nstreams
-    state_u32 = backend in ("thead", "hygon")
+    state_u32 = backend in ("thead", "hygon", "cuda")
     if backend == "iluvatar":
         state_u32 = bool(options.get("state_u32", corex_f32 and not corex_small))
     default_warps = 2 if backend in ("metax", "hygon") else 4
@@ -396,13 +396,13 @@ def _launch_spec(backend, n, nstreams, distribution, f64, has_spare, mean, stdde
     if distribution >= 2:
         pairs = (n - int(has_spare) + 1) // 2
         compact = bool(
-            options.get("compact_streams", ((f64 or backend == "thead") and pairs < nstreams) or corex_small)
+            options.get("compact_streams", ((f64 or backend in ("thead", "cuda")) and pairs < nstreams) or corex_small)
         )
         work = min(pairs, nstreams) if compact else nstreams
         grid = (max(1, triton.cdiv(work, block)),)
         constants = (nstreams, block, f64, distribution == 3, has_spare, compact, reciprocal, state_u32, corex_f32)
     else:
-        compact = bool(options.get("compact_streams", (backend == "thead" and n < nstreams) or corex_small))
+        compact = bool(options.get("compact_streams", (backend in ("thead", "cuda") and n < nstreams) or corex_small))
         work = min(n, nstreams) if compact else nstreams
         grid = (triton.cdiv(work, block),)
         constants = (nstreams, block, distribution, f64, True, compact, reciprocal, state_u32)
@@ -633,7 +633,7 @@ class Mrg32k3aGenerator:
                 from ._mrg32k3a_ascend_api import generate as _ascend_generate
 
             return _ascend_generate(self, out, distribution, **kwargs)
-        if self._auto_backend == "hygon":
+        if self._auto_backend in ("hygon", "cuda"):
             global _hygon_generate
             if _hygon_generate is None:
                 from ._mrg32k3a_hygon import generate as _hygon_generate
@@ -657,7 +657,7 @@ class Mrg32k3aGenerator:
             from ._mrg32k3a_ascend import generate
 
             return generate(self, out, distribution, mean=mean, stddev=stddev, **kwargs)
-        if backend == "hygon" and not kwargs:
+        if backend in ("hygon", "cuda") and not kwargs:
             from ._mrg32k3a_hygon import generate
 
             return generate(self, out, distribution, mean=mean, stddev=stddev)

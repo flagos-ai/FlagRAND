@@ -199,7 +199,7 @@ class Mtgp32Generator:
             from ._mtgp32_ascend_api import generate
 
             return generate(self, out, **kwargs)
-        if not kwargs and get_vendor_info().vendor_name == "hygon" and getattr(self, "_use_buffered", True):
+        if not kwargs and get_vendor_info().vendor_name in ("hygon", "nvidia") and getattr(self, "_use_buffered", True):
             return _generate_hygon(self, out)
         if not kwargs and out.dtype == torch.int32 and self._uses_iluvatar_buffer(n):
             from ._mtgp32_iluvatar_buffered import generate_buffered
@@ -275,7 +275,7 @@ class Mtgp32Generator:
             from ._mtgp32_ascend_api import generate_distribution
 
             return generate_distribution(self, out, "uniform", **kwargs)
-        if not kwargs and get_vendor_info().vendor_name == "hygon" and getattr(self, "_use_buffered", True):
+        if not kwargs and get_vendor_info().vendor_name in ("hygon", "nvidia") and getattr(self, "_use_buffered", True):
             return _generate_hygon(self, out, "uniform")
         if not kwargs and out.dtype == torch.float32 and self._uses_iluvatar_buffer(n):
             from ._mtgp32_iluvatar_buffered import generate_buffered
@@ -415,7 +415,7 @@ class Mtgp32Generator:
             from ._mtgp32_ascend_api import generate_distribution
 
             return generate_distribution(self, out, "lognormal" if lognormal else "normal", mean, stddev, **kwargs)
-        if not kwargs and get_vendor_info().vendor_name == "hygon" and getattr(self, "_use_buffered", True):
+        if not kwargs and get_vendor_info().vendor_name in ("hygon", "nvidia") and getattr(self, "_use_buffered", True):
             return _generate_hygon(self, out, "lognormal" if lognormal else "normal", mean=mean, stddev=stddev)
         if not kwargs and out.dtype == torch.float32:
             vendor = getattr(self, "_normal_buffer_vendor", None)
@@ -455,11 +455,7 @@ class Mtgp32Generator:
             and self._is_thead()
             and getattr(self, "_use_buffered", True)
         ):
-            from flagrand.rng._mtgp32_thead_buffered import (
-                MAX_PREFETCH_WORDS,
-                PREFETCH_CALLS,
-                generate_buffered,
-            )
+            from flagrand.rng._mtgp32_thead_buffered import MAX_PREFETCH_WORDS, PREFETCH_CALLS, generate_buffered
 
             policy = getattr(self, "_thead_buffer", None)
             if getattr(policy, "prefetch_calls", PREFETCH_CALLS) >= 2 and 2 * words <= getattr(

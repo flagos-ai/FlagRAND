@@ -11,7 +11,7 @@ import triton
 import triton.language as tl
 from triton.runtime.driver import driver
 
-from ...runtime.compiled_launcher import CachedKernelLauncher, PreparedKernelLaunch
+from ...runtime.compiled_launcher import CachedKernelLauncher
 from ...runtime.specialization import launch_specialization_key
 from .kernels import build_generate_kernel
 from .reference import seed_words, signed_rows
@@ -52,15 +52,9 @@ _ALIASES = {
 }
 
 
-def resolve_backend(backend="auto", device=None):
-    if backend != "auto":
-        return _ALIASES.get(backend.lower(), backend.lower())
-    target = triton.runtime.driver.active.get_current_target()
-    name = str(target.backend).lower()
-    if name != "cuda":
-        return _ALIASES.get(name, name)
-    # Several installed vendor runtimes expose a CUDA-compatible API/target.
-    card = torch.cuda.get_device_name(device).lower()
+@lru_cache(maxsize=16)
+def _resolve_cuda_card_backend(device_index):
+    card = torch.cuda.get_device_name(device_index).lower()
     if "iluvatar" in card or "bi-v" in card:
         return "iluvatar"
     if "ppu" in card or "zw810" in card or "thead" in card:
@@ -70,6 +64,20 @@ def resolve_backend(backend="auto", device=None):
     if "p800" in card or "kunlun" in card:
         return "kunlunxin"
     return "cuda"
+
+
+def resolve_backend(backend="auto", device=None):
+    if backend != "auto":
+        return _ALIASES.get(backend.lower(), backend.lower())
+    target = triton.runtime.driver.active.get_current_target()
+    name = str(target.backend).lower()
+    if name != "cuda":
+        return _ALIASES.get(name, name)
+    # Several installed vendor runtimes expose a CUDA-compatible API/target.
+    index = device.index if isinstance(device, torch.device) else None
+    if index is None:
+        index = torch.cuda.current_device()
+    return _resolve_cuda_card_backend(index)
 
 
 def allocate_output(n, dtype, device, backend="auto"):
@@ -282,7 +290,7 @@ class _PreparedStandardLaunch:
     constants: tuple
     options: tuple
     backend: str = "thead"
-    bound_launcher: PreparedKernelLaunch | None = None
+    bound_launcher: object = None
     _signature: object = None
     _key: object = None
     _context_key: object = field(default_factory=object, repr=False)
@@ -312,7 +320,12 @@ class _PreparedStandardLaunch:
             (out.dtype, out.data_ptr() % 16 == 0),
         )
         debug = self.launcher._kernel.debug
-        signature = (driver.active.get_current_device(), signatures, debug)
+        device_id = (
+            state.device.index
+            if self.backend in ("hygon", "cuda") and state.device.index is not None
+            else driver.active.get_current_device()
+        )
+        signature = (device_id, signatures, debug)
         if signature != self._signature:
             self._key = launch_specialization_key(
                 arguments, 2, self.constants, self.options, debug, tensor_signatures=signatures
@@ -383,6 +396,14 @@ def prepare_standard_launch(
     )
     constants += _optional_constants(options)
     launcher = _standard_launcher(kernel, tuple(options))
+    if backend in ("hygon", "cuda"):
+        from .._hygon_launch import prepare_hygon
+
+        bound_launcher = prepare_hygon(launcher, grid)
+    elif backend == "thead":
+        bound_launcher = launcher.prepare(grid)
+    else:
+        bound_launcher = None
     return _PreparedStandardLaunch(
         launcher,
         grid,
@@ -390,7 +411,7 @@ def prepare_standard_launch(
         constants,
         tuple(options.values()),
         backend=backend,
-        bound_launcher=launcher.prepare(grid) if backend == "thead" else None,
+        bound_launcher=bound_launcher,
     )
 
 
@@ -611,7 +632,7 @@ def generate(
     )
     arguments = (state, kernel_out) + scalars
     # Reuse the compiled specialization and resolve the current stream on each call.
-    if cached_launch and backend in ("hygon", "metax", "thead", "iluvatar") and not packed_uniform:
+    if cached_launch and backend in ("cuda", "hygon", "metax", "thead", "iluvatar") and not packed_uniform:
         constants += _optional_constants(launch_options)
         launcher = _standard_launcher(kernel, tuple(launch_options))
         option_values = tuple(launch_options.values())

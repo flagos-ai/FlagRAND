@@ -70,7 +70,7 @@ def generate_poisson(generator: CurandGenerator, out: torch.Tensor, lam: float, 
         if dispatch is None:
             if get_vendor_info().vendor_name == "iluvatar" and LEGACY_COREX_POISSON:
                 from flagrand.fused._internal.poisson_iluvatar_host import generate_poisson as dispatch
-            elif get_vendor_info().vendor_name == "hygon":
+            elif get_vendor_info().vendor_name in ("hygon", "nvidia"):
                 from flagrand.fused._internal.poisson_hygon_host import generate_poisson as dispatch
             else:
                 dispatch = False

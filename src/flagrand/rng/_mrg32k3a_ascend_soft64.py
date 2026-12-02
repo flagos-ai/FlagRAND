@@ -262,7 +262,6 @@ def normal64_kernels():
             tl.store(SPARE + 2 * (1 - SPARE_INDEX) + 1, cache_high, owns_spare)
 
     def lognormal(STANDARD, OUT, N, B: tl.constexpr):
-        i = tl.program_id(0) * B + tl.arange(0, B)
         word_index = tl.program_id(0) * (2 * B) + tl.arange(0, 2 * B)
         words = tl.load(STANDARD + word_index, word_index < 2 * N, other=0)
         low, high = tl.split(tl.reshape(words, (B, 2)))
