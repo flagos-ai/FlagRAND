@@ -22,10 +22,17 @@ def measure(operation: Callable[[], Any], profile: Profile, *, synchronize=None)
         operation()
     synchronize()
 
-    pilot_start = time.perf_counter()
-    operation()
-    synchronize()
-    pilot_ms = max((time.perf_counter() - pilot_start) * 1000.0, 0.001)
+    pilot_ms = float("inf")
+    pilot_elapsed_ms = 0.0
+    for _ in range(3):
+        pilot_start = time.perf_counter()
+        operation()
+        synchronize()
+        sample_ms = max((time.perf_counter() - pilot_start) * 1000.0, 0.001)
+        pilot_ms = min(pilot_ms, sample_ms)
+        pilot_elapsed_ms += sample_ms
+        if pilot_ms <= 0.5 or pilot_elapsed_ms >= profile.timing_budget_ms:
+            break
     calls = max(1, min(1000, int(profile.timing_budget_ms / pilot_ms)))
 
     total_samples: list[float] = []

@@ -107,6 +107,531 @@ EXP_COEFF: tl.constexpr = (
     (1.6117375912827668e-24, -2.0186648406604e-32, -3.6847143119421065e-41),
 )
 
+LN2_0 = tl.constexpr(0.6931471824645996)
+LN2_1 = tl.constexpr(-1.9046542121259336e-09)
+LN2_2 = tl.constexpr(-8.78318373858934e-17)
+TAU_0 = tl.constexpr(6.2831854820251465)
+TAU_1 = tl.constexpr(-1.7484555314695172e-07)
+TAU_2 = tl.constexpr(-6.8604980400235275e-15)
+
+
+@triton.jit
+def _log_coeff_scalar(INDEX: tl.constexpr, COMPONENT: tl.constexpr):
+    if INDEX == 0:
+        if COMPONENT == 0:
+            return tl.full((), 1.0, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 0.0, tl.float32)
+        else:
+            return tl.full((), 0.0, tl.float32)
+    elif INDEX == 1:
+        if COMPONENT == 0:
+            return tl.full((), 0.3333333432674408, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -9.934107758624577e-09, tl.float32)
+        else:
+            return tl.full((), 2.9605948205663494e-16, tl.float32)
+    elif INDEX == 2:
+        if COMPONENT == 0:
+            return tl.full((), 0.20000000298023224, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -2.9802322831784522e-09, tl.float32)
+        else:
+            return tl.full((), 4.440892164675075e-17, tl.float32)
+    elif INDEX == 3:
+        if COMPONENT == 0:
+            return tl.full((), 0.1428571492433548, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -6.38621200366174e-09, tl.float32)
+        else:
+            return tl.full((), 6.34413185289139e-17, tl.float32)
+    elif INDEX == 4:
+        if COMPONENT == 0:
+            return tl.full((), 0.1111111119389534, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -8.278422947149977e-10, tl.float32)
+        else:
+            return tl.full((), 6.167905738316459e-18, tl.float32)
+    elif INDEX == 5:
+        if COMPONENT == 0:
+            return tl.full((), 0.09090909361839294, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -2.709302115988521e-09, tl.float32)
+        else:
+            return tl.full((), 8.074349510635498e-17, tl.float32)
+    elif INDEX == 6:
+        if COMPONENT == 0:
+            return tl.full((), 0.07692307978868484, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -2.8656079731348427e-09, tl.float32)
+        else:
+            return tl.full((), 5.1241062929524336e-17, tl.float32)
+    elif INDEX == 7:
+        if COMPONENT == 0:
+            return tl.full((), 0.06666667014360428, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -3.47693762670076e-09, tl.float32)
+        else:
+            return tl.full((), 1.4802974433703992e-17, tl.float32)
+    elif INDEX == 8:
+        if COMPONENT == 0:
+            return tl.full((), 0.05882352963089943, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -2.1913472425527658e-10, tl.float32)
+        else:
+            return tl.full((), 8.163404623243085e-19, tl.float32)
+    elif INDEX == 9:
+        if COMPONENT == 0:
+            return tl.full((), 0.05263157933950424, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -3.9213582381236733e-10, tl.float32)
+        else:
+            return tl.full((), 2.921639560255165e-18, tl.float32)
+    elif INDEX == 10:
+        if COMPONENT == 0:
+            return tl.full((), 0.0476190485060215, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -8.869738832295582e-10, tl.float32)
+        else:
+            return tl.full((), 2.6433882031063616e-18, tl.float32)
+    elif INDEX == 11:
+        if COMPONENT == 0:
+            return tl.full((), 0.043478261679410934, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -8.098456905081264e-10, tl.float32)
+        else:
+            return tl.full((), -2.6548811746142652e-17, tl.float32)
+    elif INDEX == 12:
+        if COMPONENT == 0:
+            return tl.full((), 0.03999999910593033, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 8.940696516468449e-10, tl.float32)
+        else:
+            return tl.full((), 1.9984015237346206e-17, tl.float32)
+    elif INDEX == 13:
+        if COMPONENT == 0:
+            return tl.full((), 0.03703703731298447, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -2.759474315716659e-10, tl.float32)
+        else:
+            return tl.full((), 2.0559685794388198e-18, tl.float32)
+    elif INDEX == 14:
+        if COMPONENT == 0:
+            return tl.full((), 0.03448275849223137, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 1.284582856753147e-10, tl.float32)
+        else:
+            return tl.full((), 4.785444053832989e-19, tl.float32)
+    elif INDEX == 15:
+        if COMPONENT == 0:
+            return tl.full((), 0.032258063554763794, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 9.613652096618353e-10, tl.float32)
+        else:
+            return tl.full((), 2.865091591065631e-17, tl.float32)
+    elif INDEX == 16:
+        if COMPONENT == 0:
+            return tl.full((), 0.03030303120613098, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -9.03100705329507e-10, tl.float32)
+        else:
+            return tl.full((), 2.6914498368784995e-17, tl.float32)
+    else:
+        if COMPONENT == 0:
+            return tl.full((), 0.02857142873108387, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -1.5965530286710106e-10, tl.float32)
+        else:
+            return tl.full((), 4.3615906075038e-18, tl.float32)
+
+
+@triton.jit
+def _sin_coeff_scalar(INDEX: tl.constexpr, COMPONENT: tl.constexpr):
+    if INDEX == 0:
+        if COMPONENT == 0:
+            return tl.full((), 1.0, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 0.0, tl.float32)
+        else:
+            return tl.full((), 0.0, tl.float32)
+    elif INDEX == 1:
+        if COMPONENT == 0:
+            return tl.full((), -0.1666666716337204, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 4.967053879312289e-09, tl.float32)
+        else:
+            return tl.full((), -1.4802974102831747e-16, tl.float32)
+    elif INDEX == 2:
+        if COMPONENT == 0:
+            return tl.full((), 0.008333333767950535, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -4.34617203337595e-10, tl.float32)
+        else:
+            return tl.full((), 1.850371804212999e-18, tl.float32)
+    elif INDEX == 3:
+        if COMPONENT == 0:
+            return tl.full((), -0.00019841270113829523, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 2.725596874933456e-12, tl.float32)
+        else:
+            return tl.full((), -5.4382207428126e-20, tl.float32)
+    elif INDEX == 4:
+        if COMPONENT == 0:
+            return tl.full((), 2.7557318844628753e-06, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 3.793571224297229e-14, tl.float32)
+        else:
+            return tl.full((), 1.508226522084065e-21, tl.float32)
+    elif INDEX == 5:
+        if COMPONENT == 0:
+            return tl.full((), -2.5052107943679403e-08, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -4.4176230446483665e-16, tl.float32)
+        else:
+            return tl.full((), -1.1786075750928585e-23, tl.float32)
+    elif INDEX == 6:
+        if COMPONENT == 0:
+            return tl.full((), 1.6059044372074283e-10, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -5.352526511562726e-18, tl.float32)
+        else:
+            return tl.full((), -1.6836046932930509e-25, tl.float32)
+    elif INDEX == 7:
+        if COMPONENT == 0:
+            return tl.full((), -7.647163609812713e-13, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -1.2200710471178288e-20, tl.float32)
+        else:
+            return tl.full((), 9.39354696078821e-29, tl.float32)
+    elif INDEX == 8:
+        if COMPONENT == 0:
+            return tl.full((), 2.8114573589663704e-15, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -1.0462084739763658e-22, tl.float32)
+        else:
+            return tl.full((), -2.201494220163496e-30, tl.float32)
+    elif INDEX == 9:
+        if COMPONENT == 0:
+            return tl.full((), -8.220635078476521e-18, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -1.681478096855898e-25, tl.float32)
+        else:
+            return tl.full((), 1.3193249926885217e-33, tl.float32)
+    elif INDEX == 10:
+        if COMPONENT == 0:
+            return tl.full((), 1.9572941524685808e-20, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -4.612945513820017e-28, tl.float32)
+        else:
+            return tl.full((), 4.654180614862984e-36, tl.float32)
+    elif INDEX == 11:
+        if COMPONENT == 0:
+            return tl.full((), -3.868170297964731e-23, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 1.2733404317146773e-30, tl.float32)
+        else:
+            return tl.full((), 3.614914794655009e-38, tl.float32)
+    else:
+        if COMPONENT == 0:
+            return tl.full((), 6.446950340479164e-26, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -5.609469144028533e-34, tl.float32)
+        else:
+            return tl.full((), 9.547046437444979e-42, tl.float32)
+
+
+@triton.jit
+def _cos_coeff_scalar(INDEX: tl.constexpr, COMPONENT: tl.constexpr):
+    if INDEX == 0:
+        if COMPONENT == 0:
+            return tl.full((), 1.0, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 0.0, tl.float32)
+        else:
+            return tl.full((), 0.0, tl.float32)
+    elif INDEX == 1:
+        if COMPONENT == 0:
+            return tl.full((), -0.5, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 0.0, tl.float32)
+        else:
+            return tl.full((), 0.0, tl.float32)
+    elif INDEX == 2:
+        if COMPONENT == 0:
+            return tl.full((), 0.0416666679084301, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -1.2417634698280722e-09, tl.float32)
+        else:
+            return tl.full((), 3.700743525707937e-17, tl.float32)
+    elif INDEX == 3:
+        if COMPONENT == 0:
+            return tl.full((), -0.0013888889225199819, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 3.3631094437103215e-11, tl.float32)
+        else:
+            return tl.full((), -1.4648776180200379e-18, tl.float32)
+    elif INDEX == 4:
+        if COMPONENT == 0:
+            return tl.full((), 2.4801587642286904e-05, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -3.40699609366682e-13, tl.float32)
+        else:
+            return tl.full((), 6.79777592851575e-21, tl.float32)
+    elif INDEX == 5:
+        if COMPONENT == 0:
+            return tl.full((), -2.755731998149713e-07, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 7.575112209051195e-15, tl.float32)
+        else:
+            return tl.full((), 1.8799052669331363e-22, tl.float32)
+    elif INDEX == 6:
+        if COMPONENT == 0:
+            return tl.full((), 2.0876755879584152e-09, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 1.1082839147459852e-16, tl.float32)
+        else:
+            return tl.full((), 3.1879878803137138e-24, tl.float32)
+    elif INDEX == 7:
+        if COMPONENT == 0:
+            return tl.full((), -1.147074536050896e-11, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -2.372207689231238e-19, tl.float32)
+        else:
+            return tl.full((), 4.640206185514343e-27, tl.float32)
+    elif INDEX == 8:
+        if COMPONENT == 0:
+            return tl.full((), 4.7794772561329454e-14, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 7.62544404448643e-22, tl.float32)
+        else:
+            return tl.full((), -5.870966850492631e-30, tl.float32)
+    elif INDEX == 9:
+        if COMPONENT == 0:
+            return tl.full((), -1.5619206814541513e-16, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -1.5404471465941993e-24, tl.float32)
+        else:
+            return tl.full((), 1.2741222941497115e-32, tl.float32)
+    elif INDEX == 10:
+        if COMPONENT == 0:
+            return tl.full((), 4.110317590937049e-19, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 3.237511732860265e-27, tl.float32)
+        else:
+            return tl.full((), -1.4300344511402812e-34, tl.float32)
+    elif INDEX == 11:
+        if COMPONENT == 0:
+            return tl.full((), -8.896790959566848e-22, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -4.3288372034341836e-29, tl.float32)
+        else:
+            return tl.full((), -4.851232505321315e-37, tl.float32)
+    elif INDEX == 12:
+        if COMPONENT == 0:
+            return tl.full((), 1.6117375912827668e-24, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -2.0186648406604e-32, tl.float32)
+        else:
+            return tl.full((), -3.6847143119421065e-41, tl.float32)
+    else:
+        if COMPONENT == 0:
+            return tl.full((), -2.4795962847996784e-27, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 2.157488154394507e-35, tl.float32)
+        else:
+            return tl.full((), -5.885453550164232e-43, tl.float32)
+
+
+@triton.jit
+def _exp_coeff_scalar(INDEX: tl.constexpr, COMPONENT: tl.constexpr):
+    if INDEX == 0:
+        if COMPONENT == 0:
+            return tl.full((), 1.0, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 0.0, tl.float32)
+        else:
+            return tl.full((), 0.0, tl.float32)
+    elif INDEX == 1:
+        if COMPONENT == 0:
+            return tl.full((), 1.0, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 0.0, tl.float32)
+        else:
+            return tl.full((), 0.0, tl.float32)
+    elif INDEX == 2:
+        if COMPONENT == 0:
+            return tl.full((), 0.5, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 0.0, tl.float32)
+        else:
+            return tl.full((), 0.0, tl.float32)
+    elif INDEX == 3:
+        if COMPONENT == 0:
+            return tl.full((), 0.1666666716337204, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -4.967053879312289e-09, tl.float32)
+        else:
+            return tl.full((), 1.4802974102831747e-16, tl.float32)
+    elif INDEX == 4:
+        if COMPONENT == 0:
+            return tl.full((), 0.0416666679084301, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -1.2417634698280722e-09, tl.float32)
+        else:
+            return tl.full((), 3.700743525707937e-17, tl.float32)
+    elif INDEX == 5:
+        if COMPONENT == 0:
+            return tl.full((), 0.008333333767950535, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -4.34617203337595e-10, tl.float32)
+        else:
+            return tl.full((), 1.850371804212999e-18, tl.float32)
+    elif INDEX == 6:
+        if COMPONENT == 0:
+            return tl.full((), 0.0013888889225199819, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -3.3631094437103215e-11, tl.float32)
+        else:
+            return tl.full((), 1.4648776180200379e-18, tl.float32)
+    elif INDEX == 7:
+        if COMPONENT == 0:
+            return tl.full((), 0.00019841270113829523, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -2.725596874933456e-12, tl.float32)
+        else:
+            return tl.full((), 5.4382207428126e-20, tl.float32)
+    elif INDEX == 8:
+        if COMPONENT == 0:
+            return tl.full((), 2.4801587642286904e-05, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -3.40699609366682e-13, tl.float32)
+        else:
+            return tl.full((), 6.79777592851575e-21, tl.float32)
+    elif INDEX == 9:
+        if COMPONENT == 0:
+            return tl.full((), 2.7557318844628753e-06, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 3.793571224297229e-14, tl.float32)
+        else:
+            return tl.full((), 1.508226522084065e-21, tl.float32)
+    elif INDEX == 10:
+        if COMPONENT == 0:
+            return tl.full((), 2.755731998149713e-07, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -7.575112209051195e-15, tl.float32)
+        else:
+            return tl.full((), -1.8799052669331363e-22, tl.float32)
+    elif INDEX == 11:
+        if COMPONENT == 0:
+            return tl.full((), 2.5052107943679403e-08, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 4.4176230446483665e-16, tl.float32)
+        else:
+            return tl.full((), 1.1786075750928585e-23, tl.float32)
+    elif INDEX == 12:
+        if COMPONENT == 0:
+            return tl.full((), 2.0876755879584152e-09, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 1.1082839147459852e-16, tl.float32)
+        else:
+            return tl.full((), 3.1879878803137138e-24, tl.float32)
+    elif INDEX == 13:
+        if COMPONENT == 0:
+            return tl.full((), 1.6059044372074283e-10, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -5.352526511562726e-18, tl.float32)
+        else:
+            return tl.full((), -1.6836046932930509e-25, tl.float32)
+    elif INDEX == 14:
+        if COMPONENT == 0:
+            return tl.full((), 1.147074536050896e-11, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 2.372207689231238e-19, tl.float32)
+        else:
+            return tl.full((), -4.640206185514343e-27, tl.float32)
+    elif INDEX == 15:
+        if COMPONENT == 0:
+            return tl.full((), 7.647163609812713e-13, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 1.2200710471178288e-20, tl.float32)
+        else:
+            return tl.full((), -9.39354696078821e-29, tl.float32)
+    elif INDEX == 16:
+        if COMPONENT == 0:
+            return tl.full((), 4.7794772561329454e-14, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 7.62544404448643e-22, tl.float32)
+        else:
+            return tl.full((), -5.870966850492631e-30, tl.float32)
+    elif INDEX == 17:
+        if COMPONENT == 0:
+            return tl.full((), 2.8114573589663704e-15, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -1.0462084739763658e-22, tl.float32)
+        else:
+            return tl.full((), -2.201494220163496e-30, tl.float32)
+    elif INDEX == 18:
+        if COMPONENT == 0:
+            return tl.full((), 1.5619206814541513e-16, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 1.5404471465941993e-24, tl.float32)
+        else:
+            return tl.full((), -1.2741222941497115e-32, tl.float32)
+    elif INDEX == 19:
+        if COMPONENT == 0:
+            return tl.full((), 8.220635078476521e-18, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 1.681478096855898e-25, tl.float32)
+        else:
+            return tl.full((), -1.3193249926885217e-33, tl.float32)
+    elif INDEX == 20:
+        if COMPONENT == 0:
+            return tl.full((), 4.110317590937049e-19, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 3.237511732860265e-27, tl.float32)
+        else:
+            return tl.full((), -1.4300344511402812e-34, tl.float32)
+    elif INDEX == 21:
+        if COMPONENT == 0:
+            return tl.full((), 1.9572941524685808e-20, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -4.612945513820017e-28, tl.float32)
+        else:
+            return tl.full((), 4.654180614862984e-36, tl.float32)
+    elif INDEX == 22:
+        if COMPONENT == 0:
+            return tl.full((), 8.896790959566848e-22, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), 4.3288372034341836e-29, tl.float32)
+        else:
+            return tl.full((), 4.851232505321315e-37, tl.float32)
+    elif INDEX == 23:
+        if COMPONENT == 0:
+            return tl.full((), 3.868170297964731e-23, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -1.2733404317146773e-30, tl.float32)
+        else:
+            return tl.full((), -3.614914794655009e-38, tl.float32)
+    else:
+        if COMPONENT == 0:
+            return tl.full((), 1.6117375912827668e-24, tl.float32)
+        elif COMPONENT == 1:
+            return tl.full((), -2.0186648406604e-32, tl.float32)
+        else:
+            return tl.full((), -3.6847143119421065e-41, tl.float32)
+
+
+@triton.jit
+def _coeff_scalar(KIND: tl.constexpr, INDEX: tl.constexpr, COMPONENT: tl.constexpr):
+    if KIND == 0:
+        return _log_coeff_scalar(INDEX, COMPONENT)
+    elif KIND == 1:
+        return _sin_coeff_scalar(INDEX, COMPONENT)
+    elif KIND == 2:
+        return _cos_coeff_scalar(INDEX, COMPONENT)
+    else:
+        return _exp_coeff_scalar(INDEX, COMPONENT)
+
 
 @triton.jit
 def two_sum(a, b):
@@ -220,27 +745,27 @@ def log(a0, a1, a2):
     d0, d1, d2 = add(m0, m1, m2, 1.0, z, z)
     y0, y1, y2 = div(n0, n1, n2, d0, d1, d2)
     v0, v1, v2 = mul(y0, y1, y2, y0, y1, y2)
-    p0 = tl.full((), LOG_COEFF[17][0], tl.float32)
-    p1 = tl.full((), LOG_COEFF[17][1], tl.float32)
-    p2 = tl.full((), LOG_COEFF[17][2], tl.float32)
+    p0 = _log_coeff_scalar(17, 0)
+    p1 = _log_coeff_scalar(17, 1)
+    p2 = _log_coeff_scalar(17, 2)
     for k in tl.static_range(16, -1, -1):
         p0, p1, p2 = mul(p0, p1, p2, v0, v1, v2)
         p0, p1, p2 = add(
             p0,
             p1,
             p2,
-            tl.full((), LOG_COEFF[k][0], tl.float32),
-            tl.full((), LOG_COEFF[k][1], tl.float32),
-            tl.full((), LOG_COEFF[k][2], tl.float32),
+            _log_coeff_scalar(k, 0),
+            _log_coeff_scalar(k, 1),
+            _log_coeff_scalar(k, 2),
         )
     p0, p1, p2 = mul(p0, p1, p2, y0 * 2.0, y1 * 2.0, y2 * 2.0)
     q0, q1, q2 = mul(
         e.to(tl.float32),
         z,
         z,
-        tl.full((), LN2[0], tl.float32),
-        tl.full((), LN2[1], tl.float32),
-        tl.full((), LN2[2], tl.float32),
+        tl.full((), LN2_0, tl.float32),
+        tl.full((), LN2_1, tl.float32),
+        tl.full((), LN2_2, tl.float32),
     )
     return add(p0, p1, p2, q0, q1, q2)
 
@@ -266,32 +791,32 @@ def sqrt(a0, a1, a2):
 def sincos_reduced(a0, a1, a2):
     """Return (sin_hi, sin_mid, sin_low, cos_hi, cos_mid, cos_low), |a|<=pi/4."""
     v0, v1, v2 = mul(a0, a1, a2, a0, a1, a2)
-    s0 = tl.full((), SIN_COEFF[12][0], tl.float32)
-    s1 = tl.full((), SIN_COEFF[12][1], tl.float32)
-    s2 = tl.full((), SIN_COEFF[12][2], tl.float32)
+    s0 = _sin_coeff_scalar(12, 0)
+    s1 = _sin_coeff_scalar(12, 1)
+    s2 = _sin_coeff_scalar(12, 2)
     for k in tl.static_range(11, -1, -1):
         s0, s1, s2 = mul(s0, s1, s2, v0, v1, v2)
         s0, s1, s2 = add(
             s0,
             s1,
             s2,
-            tl.full((), SIN_COEFF[k][0], tl.float32),
-            tl.full((), SIN_COEFF[k][1], tl.float32),
-            tl.full((), SIN_COEFF[k][2], tl.float32),
+            _sin_coeff_scalar(k, 0),
+            _sin_coeff_scalar(k, 1),
+            _sin_coeff_scalar(k, 2),
         )
     s0, s1, s2 = mul(s0, s1, s2, a0, a1, a2)
-    c0 = tl.full((), COS_COEFF[13][0], tl.float32)
-    c1 = tl.full((), COS_COEFF[13][1], tl.float32)
-    c2 = tl.full((), COS_COEFF[13][2], tl.float32)
+    c0 = _cos_coeff_scalar(13, 0)
+    c1 = _cos_coeff_scalar(13, 1)
+    c2 = _cos_coeff_scalar(13, 2)
     for k in tl.static_range(12, -1, -1):
         c0, c1, c2 = mul(c0, c1, c2, v0, v1, v2)
         c0, c1, c2 = add(
             c0,
             c1,
             c2,
-            tl.full((), COS_COEFF[k][0], tl.float32),
-            tl.full((), COS_COEFF[k][1], tl.float32),
-            tl.full((), COS_COEFF[k][2], tl.float32),
+            _cos_coeff_scalar(k, 0),
+            _cos_coeff_scalar(k, 1),
+            _cos_coeff_scalar(k, 2),
         )
     return s0, s1, s2, c0, c1, c2
 
@@ -303,7 +828,7 @@ def sincos_turns(u0, u1, u2, INTEGER_QUADRANT_SIGN: tl.constexpr = False):
     q = tl.floor(u0 * 4.0 + 0.5).to(tl.int32)
     r0, r1, r2 = add(u0, u1, u2, q.to(tl.float32) * -0.25, z, z)
     a0, a1, a2 = mul(
-        r0, r1, r2, tl.full((), TAU[0], tl.float32), tl.full((), TAU[1], tl.float32), tl.full((), TAU[2], tl.float32)
+        r0, r1, r2, tl.full((), TAU_0, tl.float32), tl.full((), TAU_1, tl.float32), tl.full((), TAU_2, tl.float32)
     )
     s0, s1, s2, c0, c1, c2 = sincos_reduced(a0, a1, a2)
     quadrant = q & 3
@@ -333,23 +858,23 @@ def exp_scaled(a0, a1, a2):
         k.to(tl.float32),
         z,
         z,
-        tl.full((), LN2[0], tl.float32),
-        tl.full((), LN2[1], tl.float32),
-        tl.full((), LN2[2], tl.float32),
+        tl.full((), LN2_0, tl.float32),
+        tl.full((), LN2_1, tl.float32),
+        tl.full((), LN2_2, tl.float32),
     )
     r0, r1, r2 = sub(a0, a1, a2, q0, q1, q2)
-    p0 = tl.full((), EXP_COEFF[24][0], tl.float32)
-    p1 = tl.full((), EXP_COEFF[24][1], tl.float32)
-    p2 = tl.full((), EXP_COEFF[24][2], tl.float32)
+    p0 = _exp_coeff_scalar(24, 0)
+    p1 = _exp_coeff_scalar(24, 1)
+    p2 = _exp_coeff_scalar(24, 2)
     for j in tl.static_range(23, -1, -1):
         p0, p1, p2 = mul(p0, p1, p2, r0, r1, r2)
         p0, p1, p2 = add(
             p0,
             p1,
             p2,
-            tl.full((), EXP_COEFF[j][0], tl.float32),
-            tl.full((), EXP_COEFF[j][1], tl.float32),
-            tl.full((), EXP_COEFF[j][2], tl.float32),
+            _exp_coeff_scalar(j, 0),
+            _exp_coeff_scalar(j, 1),
+            _exp_coeff_scalar(j, 2),
         )
     return p0, p1, p2, k
 

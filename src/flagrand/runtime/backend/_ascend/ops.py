@@ -5,6 +5,7 @@ import torch
 from flagrand._curand_handle import CURAND_RNG_PSEUDO_PHILOX4_32_10, CurandGenerator
 from flagrand._curand_philox_fast_path import _prepare
 from flagrand.ascend.huawei910c import (
+    _generate_huawei910c_native_f64_prepared,
     _generate_huawei910c_normal_f32_prepared,
     _generate_huawei910c_raw_uniform_f32_prepared,
     generate_huawei910c_native_f64,
@@ -69,14 +70,18 @@ def generate_uniform_double(
 ) -> torch.Tensor:
     if out.dtype != torch.float64:
         raise TypeError(f"generate_uniform_double: expected output dtype {torch.float64}, got {out.dtype}.")
-    engine, count = _prepare_ascend(generator, out, block_size, num_warps, kwargs, "generate_uniform_double")
+    engine, count, device_index = _prepare_ascend_f64(
+        generator, out, block_size, num_warps, kwargs, "generate_uniform_double"
+    )
     if count:
-        generate_huawei910c_native_f64(
+        _generate_huawei910c_native_f64_prepared(
             out,
             engine,
+            count,
             distribution="uniform_f64",
             mean=0.0,
             stddev=1.0,
+            device_index=device_index,
         )
     return out
 
@@ -119,14 +124,18 @@ def generate_normal_double(
 ) -> torch.Tensor:
     if out.dtype != torch.float64:
         raise TypeError(f"generate_normal_double: expected output dtype {torch.float64}, got {out.dtype}.")
-    engine, count = _prepare_ascend(generator, out, block_size, num_warps, kwargs, "generate_normal_double")
+    engine, count, device_index = _prepare_ascend_f64(
+        generator, out, block_size, num_warps, kwargs, "generate_normal_double"
+    )
     if count:
-        generate_huawei910c_native_f64(
+        _generate_huawei910c_native_f64_prepared(
             out,
             engine,
+            count,
             distribution="normal_f64",
             mean=mean,
             stddev=stddev,
+            device_index=device_index,
         )
     return out
 
@@ -169,16 +178,42 @@ def generate_lognormal_double(
 ) -> torch.Tensor:
     if out.dtype != torch.float64:
         raise TypeError(f"generate_lognormal_double: expected output dtype {torch.float64}, got {out.dtype}.")
-    engine, count = _prepare_ascend(generator, out, block_size, num_warps, kwargs, "generate_lognormal_double")
+    engine, count, device_index = _prepare_ascend_f64(
+        generator, out, block_size, num_warps, kwargs, "generate_lognormal_double"
+    )
     if count:
-        generate_huawei910c_native_f64(
+        _generate_huawei910c_native_f64_prepared(
             out,
             engine,
+            count,
             distribution="lognormal_f64",
             mean=mean,
             stddev=stddev,
+            device_index=device_index,
         )
     return out
+
+
+def _prepare_ascend_f64(
+    generator: object,
+    out: torch.Tensor,
+    block_size: object,
+    num_warps: object,
+    kwargs: dict[str, object],
+    op_name: str,
+) -> tuple[object, int, int | None]:
+    if not isinstance(generator, CurandGenerator) or generator.rng_type != CURAND_RNG_PSEUDO_PHILOX4_32_10:
+        _unsupported(op_name)
+    if kwargs:
+        _unsupported(op_name)
+    if not isinstance(block_size, int) or block_size <= 0:
+        raise ValueError(f"block_size must be a positive integer, got {block_size!r}.")
+    if not isinstance(num_warps, int) or num_warps <= 0:
+        raise ValueError(f"num_warps must be a positive integer, got {num_warps!r}.")
+    dev = out.device
+    if dev.type != "npu" or not out.is_contiguous():
+        _unsupported(op_name)
+    return generator.engine, out.numel(), getattr(dev, "index", None)
 
 
 def _prepare_ascend(
@@ -189,17 +224,8 @@ def _prepare_ascend(
     kwargs: dict[str, object],
     op_name: str,
 ) -> tuple[object, int]:
-    if not isinstance(generator, CurandGenerator) or generator.rng_type != CURAND_RNG_PSEUDO_PHILOX4_32_10:
-        _unsupported(op_name)
-    if kwargs:
-        _unsupported(op_name)
-    if not isinstance(block_size, int) or block_size <= 0:
-        raise ValueError(f"block_size must be a positive integer, got {block_size!r}.")
-    if not isinstance(num_warps, int) or num_warps <= 0:
-        raise ValueError(f"num_warps must be a positive integer, got {num_warps!r}.")
-    if out.device.type != "npu" or not out.is_contiguous():
-        _unsupported(op_name)
-    return generator.engine, out.numel()
+    engine, count, _ = _prepare_ascend_f64(generator, out, block_size, num_warps, kwargs, op_name)
+    return engine, count
 
 
 def _unsupported(op_name: str) -> None:

@@ -5,6 +5,7 @@ from functools import lru_cache
 from time import perf_counter
 
 import torch
+import torch_npu
 
 from .build import prepare_native_baseline
 
@@ -66,7 +67,10 @@ class NativeCannGenerator:
         self.library_path = prepare_native_baseline(build_dir)
         self.library = load_library(self.library_path)
         self.handle = C.c_void_p()
+        self.device_index = output.device.index if output.device.index is not None else torch.npu.current_device()
+        self.read_stream = getattr(torch_npu._C, "_npu_getCurrentRawStream", None)
         self.stream = torch.npu.current_stream(output.device)
+        stream_handle = self._drain_stream()
         start = perf_counter()
         check(
             self.library,
@@ -78,27 +82,37 @@ class NativeCannGenerator:
                 self.offset_step,
                 10.0 if lam is None else lam,
                 output.data_ptr(),
-                self.stream.npu_stream,
+                stream_handle,
                 C.byref(self.handle),
             ),
         )
         check(self.library, self.library.cann_rng_reserve_calls(self.handle, calls_per_batch))
         self.setup_and_first_call_ms = (perf_counter() - start) * 1000
         self.workspace_bytes = self.library.cann_rng_workspace_bytes(self.handle)
+        output.record_stream(self.stream)
+
+    def _drain_stream(self):
+        if self.read_stream is not None:
+            return int(self.read_stream(self.device_index))
+        return int(self.stream.npu_stream)
 
     def generate(self):
+        self._drain_stream()
         check(self.library, self.library.cann_rng_generate(self.handle))
         return self.output
 
     def reset(self, seed=None, offset=0):
+        self._drain_stream()
         if seed is not None:
             self.seed = seed
         check(self.library, self.library.cann_rng_set_state(self.handle, self.seed, offset))
 
     def synchronize(self):
+        self._drain_stream()
         check(self.library, self.library.cann_rng_synchronize(self.handle))
 
     def close(self):
+        self._drain_stream()
         check(self.library, self.library.cann_rng_destroy(self.handle))
 
     def __enter__(self):

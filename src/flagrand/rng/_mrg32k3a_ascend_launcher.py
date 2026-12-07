@@ -51,8 +51,8 @@ static inline int prepared_i32(PyObject *value) {
 FAST_PREFIX = r"""
 static PyObject* launch_prepared(PyObject* self, PyObject* const* values, Py_ssize_t nargs) {
   HANDLE_TH_ERRORS
-  if (nargs != 17) {
-    PyErr_Format(PyExc_TypeError, "expected 17 launch arguments, got %zd", nargs);
+  if (nargs != __EXPECTED_NARGS__) {
+    PyErr_Format(PyExc_TypeError, "expected __EXPECTED_NARGS__ launch arguments, got %zd", nargs);
     return NULL;
   }
   int gridX = prepared_i32(values[0]);
@@ -146,8 +146,8 @@ def inject_queue_bridge(result: str) -> str:
 FAST_PREFIX_COMMIT = r"""
 static PyObject* launch_prepared(PyObject* self, PyObject* const* values, Py_ssize_t nargs) {
   HANDLE_TH_ERRORS
-  if (nargs != 13) {
-    PyErr_Format(PyExc_TypeError, "expected 13 launch arguments, got %zd", nargs);
+  if (nargs != __EXPECTED_NARGS__) {
+    PyErr_Format(PyExc_TypeError, "expected __EXPECTED_NARGS__ launch arguments, got %zd", nargs);
     return NULL;
   }
   int gridX = prepared_i32(values[0]);
@@ -169,7 +169,11 @@ static PyObject* launch_prepared(PyObject* self, PyObject* const* values, Py_ssi
 
 
 def _prepare_source(source, constants=None, signature=None, metadata=None):
-    prefix = FAST_PREFIX_COMMIT if (metadata is not None and _eligible_commit(signature, metadata)) else FAST_PREFIX
+    is_commit = metadata is not None and _eligible_commit(signature, metadata)
+    prefix = FAST_PREFIX_COMMIT if is_commit else FAST_PREFIX
+    default_nargs = 13 if is_commit else 17
+    expected_nargs = 9 + len(signature) if signature is not None else default_nargs
+    prefix = prefix.replace("__EXPECTED_NARGS__", str(expected_nargs))
     begin = source.index("static PyObject* launch(PyObject* self, PyObject* args)")
     end = source.index("static PyMethodDef ModuleMethods", begin)
     ordinary = source[begin:end]
@@ -180,11 +184,17 @@ def _prepare_source(source, constants=None, signature=None, metadata=None):
     method = '{"launch", launch, METH_VARARGS, "Entry point for all kernels with this signature"}'
     result = result.replace(
         method,
-        method + ',\n  {"launch_prepared", reinterpret_cast<PyCFunction>(launch_prepared), METH_FASTCALL, '
+        '{"launch", reinterpret_cast<PyCFunction>(launch_prepared), METH_FASTCALL, "Prepared real-Tensor entry"},\n'
+        '  {"launch_varargs", launch, METH_VARARGS, "Original varargs entry"},\n'
+        '  {"launch_prepared", reinterpret_cast<PyCFunction>(launch_prepared), METH_FASTCALL, '
         '"Prepared real-Tensor entry"}',
         1,
     )
     return inject_queue_bridge(result)
+
+
+def _runtime_signature(signature):
+    return {index: kind for index, kind in signature.items() if kind != "constexpr"}
 
 
 def _eligible_commit(signature, metadata):
@@ -192,7 +202,9 @@ def _eligible_commit(signature, metadata):
         return False
     expected = {0: "*i32", 1: "*i32", 2: "i32", 3: "i32"}
     kernel_name = getattr(metadata, "kernel_name", None) or metadata.name
-    return (kernel_name == "commit_kernel" or metadata.name == "commit_kernel") and signature == expected
+    return (kernel_name == "commit_kernel" or metadata.name == "commit_kernel") and _runtime_signature(
+        signature
+    ) == expected
 
 
 def _eligible(constants, signature, metadata):
@@ -212,7 +224,7 @@ def _eligible(constants, signature, metadata):
     return (
         (kernel_name == "generate32_kernel" or metadata.name == "generate32_kernel")
         and output_ok
-        and signature == expected
+        and _runtime_signature(signature) == expected
     )
 
 
@@ -233,7 +245,8 @@ def build_custom_npu_launcher_base(transform_wrapper):
     has_stub_method = hasattr(base, "_make_launcher_stub_path")
     method = base._make_launcher_stub_path if has_stub_method else base.__init__
     owner = method.__globals__
-    generate = owner["generate_npu_wrapper_src"]
+    generate_name = "generate_npu_wrapper_src" if "generate_npu_wrapper_src" in owner else "make_launcher"
+    generate = owner[generate_name]
     stub = owner["make_npu_launcher_stub"]
     build = stub.__globals__["_build_npu_ext"]
     backend = build.__globals__["get_backend_func"]
@@ -275,7 +288,7 @@ def build_custom_npu_launcher_base(transform_wrapper):
 
     private_method = _clone_function(
         method,
-        dict(owner, generate_npu_wrapper_src=private_generate, make_npu_launcher_stub=private_stub),
+        dict(owner, **{generate_name: private_generate, "make_npu_launcher_stub": private_stub}),
     )
 
     if has_stub_method:
@@ -304,15 +317,18 @@ class _EntryFactory:
         custom_base = build_custom_npu_launcher_base(_prepare_source)
 
         class PrivateNPULauncher(custom_base):
-            def __init__(self, src, metadata):
-                super().__init__(src, metadata)
-                self.launch = self.launch.__self__.launch_prepared
+            pass
 
         self.launcher_class = PrivateNPULauncher
 
     def __call__(self, compiled, original_run):
         src = compiled.src
-        index = lambda key: src.fn.arg_names.index(key) if isinstance(key, str) else key
+
+        def index(key):
+            if isinstance(key, tuple) and len(key) == 1:
+                key = key[0]
+            return src.fn.arg_names.index(key) if isinstance(key, str) else key
+
         constants = {index(key): value for key, value in src.constants.items()}
         signature = {index(key): value for key, value in src.signature.items()}
         if not _eligible(constants, signature, compiled.metadata):
