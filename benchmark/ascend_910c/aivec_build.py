@@ -56,7 +56,7 @@ def load_aivec_extension(cann_root=None):
             "-o",
             str(tmp_so),
         ]
-        log = build_dir / "build.log"
+        log = build_dir / f"build.{os.getpid()}.log"
         with log.open("w", encoding="utf-8") as handle:
             subprocess.run(command, cwd=ROOT, stdout=handle, stderr=subprocess.STDOUT, check=True)
         tmp_so.replace(so_path)

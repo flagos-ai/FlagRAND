@@ -9,6 +9,11 @@ import os
 from collections import OrderedDict
 from dataclasses import dataclass
 
+try:
+    from triton import knobs as _triton_knobs
+except ImportError:
+    _triton_knobs = None
+
 
 class _EnvironmentModes:
     """Observe both environment values on every call, parsing only changes.
@@ -56,6 +61,8 @@ class _Entry:
     packed_metadata: object
     launch_metadata: object
     hook_class: object
+    use_knobs_hooks: bool = False
+    expects_constexpr_args: bool = False
 
 
 class PreparedAscendLauncher:
@@ -113,6 +120,13 @@ class PreparedAscendLauncher:
                 run = compiled.run
                 if self.entry_factory is not None:
                     run = self.entry_factory(compiled, run)
+                compiled_type = type(compiled)
+                if hasattr(compiled_type, "launch_enter_hook"):
+                    hook_class, use_knobs_hooks = compiled_type, False
+                else:
+                    hook_class, use_knobs_hooks = getattr(_triton_knobs, "runtime", None), True
+                src_sig = getattr(getattr(compiled, "src", None), "signature", None)
+                expects_constexpr_args = bool(src_sig and "constexpr" in src_sig.values())
                 entry = _Entry(
                     compiled,
                     device,
@@ -120,7 +134,9 @@ class PreparedAscendLauncher:
                     compiled.function,
                     compiled.packed_metadata,
                     compiled.launch_metadata,
-                    type(compiled),
+                    hook_class,
+                    use_knobs_hooks,
+                    expects_constexpr_args,
                 )
                 self.entries[key] = entry
                 self.entries.move_to_end(key)
@@ -131,11 +147,23 @@ class PreparedAscendLauncher:
             self.entries.move_to_end(key)
             self.last_key, self.last_entry = key, entry
         stream = self.driver.active.get_current_stream(entry.device)
-        # The installed JIT reads these class hooks each invocation. Do not
-        # cache the current hook values or the runtime launch metadata.
-        enter = entry.hook_class.launch_enter_hook
-        leave = entry.hook_class.launch_exit_hook
-        metadata = entry.launch_metadata(grid3, stream, *args) if enter is not None else None
+        launch_args = args + constexpr_values if entry.expects_constexpr_args else args
+        # The installed JIT reads these hooks each invocation. Do not cache the
+        # current hook values or the runtime launch metadata.
+        if entry.use_knobs_hooks:
+            if entry.hook_class is None:
+                enter = leave = None
+            else:
+                enter = entry.hook_class.launch_enter_hook
+                leave = entry.hook_class.launch_exit_hook
+                if enter is not None and not getattr(enter, "calls", True):
+                    enter = None
+                if leave is not None and not getattr(leave, "calls", True):
+                    leave = None
+        else:
+            enter = entry.hook_class.launch_enter_hook
+            leave = entry.hook_class.launch_exit_hook
+        metadata = entry.launch_metadata(grid3, stream, *launch_args) if enter is not None else None
         entry.run(
             grid3[0],
             grid3[1],
@@ -146,6 +174,6 @@ class PreparedAscendLauncher:
             metadata,
             enter,
             leave,
-            *args,
+            *launch_args,
         )
         return entry.compiled

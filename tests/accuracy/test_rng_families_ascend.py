@@ -118,6 +118,64 @@ def test_mrg_normal64_lookahead_window_continuation(lognormal):
 @pytest.mark.parametrize(
     "lognormal",
     [
+        pytest.param(False, marks=pytest.mark.mrg32k3a_normal_f32, id="normal"),
+        pytest.param(True, marks=pytest.mark.mrg32k3a_lognormal_f32, id="lognormal"),
+    ],
+)
+def test_mrg_normal32_lookahead_window_continuation(lognormal):
+    from flagrand.rng._mrg32k3a_ascend_api import _generate_direct_uncached
+    from flagrand.rng.mrg32k3a import Mrg32k3aGenerator
+
+    whole = curand.CurandGenerator(
+        curand.CURAND_RNG_PSEUDO_MRG32K3A, Mrg32k3aGenerator(seed=4321, offset=29, nstreams=32)
+    )
+    split = curand.CurandGenerator(
+        curand.CURAND_RNG_PSEUDO_MRG32K3A, Mrg32k3aGenerator(seed=4321, offset=29, nstreams=32)
+    )
+    generate = curand.generate_lognormal if lognormal else curand.generate_normal
+    output = torch.empty(72, dtype=torch.float32, device="npu")
+    generate(whole, output)
+    parts = []
+    for index in range(9):
+        part = torch.empty(8, dtype=torch.float32, device="npu")
+        generate(split, part)
+        parts.append(part.cpu())
+        if index == 0:
+            first_window = split.engine._ascend_normal64_window
+    assert first_window.calls == first_window.position == 8
+    assert split.engine._ascend_normal64_window is not first_window
+    assert torch.equal(output.cpu().view(torch.int32), torch.cat(parts).view(torch.int32))
+    assert torch.equal(whole.engine._state.cpu(), split.engine._state.cpu())
+    assert whole.engine.offset == split.engine.offset
+    assert whole.engine._cursor == split.engine._cursor
+
+    distribution = 3 if lognormal else 2
+    cand = Mrg32k3aGenerator(seed=202611, offset=11, nstreams=32)
+    ref = Mrg32k3aGenerator(seed=202611, offset=11, nstreams=32)
+    for op_kind, count in (
+        (distribution, 8),
+        (0, 17),
+        (distribution, 3),
+        (distribution, 4),
+        (distribution, 1),
+        (distribution, 8),
+    ):
+        out_c = torch.empty(count, dtype=torch.int32 if op_kind == 0 else torch.float32, device="npu")
+        out_r = torch.empty_like(out_c)
+        if op_kind == 0:
+            cand.generate(out_c)
+        else:
+            cand.generate_normal(out_c, lognormal=lognormal)
+        _generate_direct_uncached(ref, out_r, op_kind)
+        assert torch.equal(out_c.cpu().view(torch.int32), out_r.cpu().view(torch.int32))
+        assert torch.equal(cand.state.cpu(), ref.state.cpu())
+        assert cand.offset == ref.offset
+        assert cand._cursor == ref._cursor
+
+
+@pytest.mark.parametrize(
+    "lognormal",
+    [
         pytest.param(False, marks=pytest.mark.xorwow_normal_f64, id="normal"),
         pytest.param(True, marks=pytest.mark.xorwow_lognormal_f64, id="lognormal"),
     ],

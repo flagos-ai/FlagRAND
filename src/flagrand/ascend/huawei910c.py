@@ -499,32 +499,72 @@ def generate_huawei910c_native_f64(
     mean: float,
     stddev: float,
 ) -> None:
+    _generate_huawei910c_native_f64_prepared(
+        out,
+        generator,
+        out.numel(),
+        distribution=distribution,
+        mean=mean,
+        stddev=stddev,
+    )
+
+
+def _generate_huawei910c_native_f64_prepared(
+    out: torch.Tensor,
+    generator: Any,
+    count: int,
+    *,
+    distribution: Distribution,
+    mean: float,
+    stddev: float,
+    device_index: int | None = None,
+) -> None:
+    if device_index is None:
+        device_index = getattr(out.device, "index", None)
     logical_offset = generator.offset
-    state = _native_generator_state(out, generator, distribution)
+    state = getattr(generator, "_huawei910c_native_f64_last", None)
+    if (
+        state is None
+        or state["device_index"] != device_index
+        or state["distribution"] != distribution
+        or state["seed"] != generator.seed
+        or state["logical_offset"] != logical_offset
+    ):
+        state = _native_generator_state(out, generator, distribution, device_index=device_index)
+        setattr(generator, "_huawei910c_native_f64_last", state)
     native = state["generator"]
 
     if distribution == "uniform_f64":
         out.uniform_(0.0, 1.0, generator=native)
     else:
-        out.normal_(float(mean), float(stddev), generator=native)
+        out.normal_(
+            mean if type(mean) is float else float(mean),
+            stddev if type(stddev) is float else float(stddev),
+            generator=native,
+        )
         if distribution == "lognormal_f64":
             out.exp_()
 
-    generator.offset = logical_offset + out.numel()
-    state["logical_offset"] = generator.offset
+    new_offset = logical_offset + count
+    generator.offset = new_offset
+    state["logical_offset"] = new_offset
 
 
 def _native_generator_state(
     out: torch.Tensor,
     generator: Any,
     distribution: Distribution,
+    *,
+    device_index: int | None = None,
 ) -> dict[str, Any]:
     cache = getattr(generator, "_huawei910c_native_generators", None)
     if cache is None:
         cache = {}
         setattr(generator, "_huawei910c_native_generators", cache)
 
-    key = (out.device.index, distribution)
+    if device_index is None:
+        device_index = out.device.index
+    key = (device_index, distribution)
     seed = generator.seed
     logical_offset = generator.offset
     state = cache.get(key)
@@ -539,6 +579,8 @@ def _native_generator_state(
         "generator": native,
         "seed": seed,
         "logical_offset": 0,
+        "device_index": device_index,
+        "distribution": distribution,
     }
     cache[key] = state
 

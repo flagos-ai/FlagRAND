@@ -287,6 +287,8 @@ def worker_env(platform: str, gpu_id: int) -> dict[str, str]:
         selected = visible.split(",")[gpu_id] if visible else device
         env["ASCEND_RT_VISIBLE_DEVICES"] = selected
         env["NPU_VISIBLE_DEVICES"] = selected
+        for thread_var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+            env.setdefault(thread_var, "1")
     elif platform == "hygon":
         visible = env.get("HIP_VISIBLE_DEVICES", env.get("CUDA_VISIBLE_DEVICES"))
         selected = visible.split(",")[gpu_id] if visible else device
@@ -740,6 +742,52 @@ def run_performance(gpu_id: int, operator: dict[str, Any], config: RunnerConfig)
     return result
 
 
+def _prepare_ascend_baselines(
+    operators: list[dict[str, Any]],
+    output_dir: Path,
+    gpu_id: int,
+) -> dict[str, str]:
+    """Precompile shared C++ baseline libraries before any Ascend workers run."""
+    from benchmark.rng_delivery.config import OPERATORS
+
+    operator_ids = [str(op["id"]) for op in operators]
+    if not any(operator_id in OPERATORS for operator_id in operator_ids):
+        return {}
+
+    from benchmark.ascend_910c.build import prepare_native_baseline
+    from benchmark.ascend_910c.runtime_build import prepare_runtime_baseline
+
+    pinfo("Preparing the Ascend CANN C++ baseline extensions ...")
+    native_dir = output_dir / "native-build/ascend-native"
+    runtime_dir = output_dir / "native-build/ascend-runtime"
+    prepare_native_baseline(native_dir)
+    prepare_runtime_baseline(runtime_dir)
+    overrides = {
+        "FLAGRAND_ASCEND_NATIVE_BUILD": str(native_dir.resolve()),
+        "FLAGRAND_ASCEND_RUNTIME_BUILD": str(runtime_dir.resolve()),
+    }
+    if any(operator_id.endswith("_poisson") for operator_id in operator_ids):
+        aivec_dir = (output_dir / "native-build/ascend-aivec").resolve()
+        aivec_dir.mkdir(parents=True, exist_ok=True)
+        overrides["FLAGRAND_ASCEND_AIVEC_BUILD"] = str(aivec_dir)
+        build_env = worker_env("ascend-cann900", gpu_id)
+        build_env.update(overrides)
+        with (aivec_dir / "aivec.log").open("w", encoding="utf-8") as output:
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "from benchmark.ascend_910c.aivec_build import load_aivec_extension; load_aivec_extension()",
+                ],
+                cwd=ROOT,
+                env=build_env,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                check=True,
+            )
+    return overrides
+
+
 def _worker(
     gpu_id: int,
     work_queue: Queue,
@@ -779,10 +827,53 @@ def _worker(
         event_queue.put(("exit", gpu_id))
 
 
-def _display_events(event_queue: Queue, worker_count: int, operator_count: int) -> None:
+def _phase_worker(
+    gpu_id: int,
+    phase: str,
+    work_queue: Queue,
+    event_queue: Queue,
+    config: RunnerConfig,
+) -> None:
+    phase_runner = run_accuracy if phase == "accuracy" else run_performance
+    worker_result = {}
+    device_info = {
+        "logical_worker": gpu_id,
+        "visible_device_masks": visible_device_masks(worker_env(config.platform, gpu_id)),
+    }
+    try:
+        while True:
+            operator = work_queue.get()
+            if operator is None:
+                break
+            operator_id = str(operator["id"])
+            event_queue.put(("start", gpu_id, phase, operator_id))
+            phase_result = phase_runner(gpu_id, operator, config)
+            event_queue.put(
+                ("done", gpu_id, phase, operator_id, phase_result["status"], phase_result["duration"])
+            )
+            worker_result[operator_id] = {
+                "device": device_info,
+                phase: phase_result,
+            }
+            (config.output_dir / f"{phase}_summary{gpu_id}.json").write_text(
+                json.dumps(worker_result, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+    finally:
+        event_queue.put(("exit", gpu_id))
+
+
+def _display_events(
+    event_queue: Queue,
+    worker_count: int,
+    operator_count: int,
+    *,
+    completed_offset: int = 0,
+    total_events: int | None = None,
+) -> int:
     exited = 0
-    completed = 0
-    total = operator_count * 2
+    completed = completed_offset
+    total = operator_count * 2 if total_events is None else total_events
     while exited < worker_count:
         event = event_queue.get()
         if event[0] == "exit":
@@ -799,6 +890,40 @@ def _display_events(event_queue: Queue, worker_count: int, operator_count: int) 
             f"[{STATUS_LABELS.get(status, status.upper()):<8} {duration:>6.1f}s] "
             f"({completed}/{total})"
         )
+    return completed
+
+
+def _run_phase_workers(
+    gpu_ids: list[int],
+    phase: str,
+    operators: list[dict[str, Any]],
+    config: RunnerConfig,
+    *,
+    completed_offset: int,
+    total_events: int,
+) -> int:
+    work_queue: Queue = Queue()
+    event_queue: Queue = Queue()
+    for operator in operators:
+        work_queue.put(operator)
+    workers = [
+        Process(target=_phase_worker, args=(gpu_id, phase, work_queue, event_queue, config))
+        for gpu_id in gpu_ids
+    ]
+    for _ in workers:
+        work_queue.put(None)
+    for worker in workers:
+        worker.start()
+    completed = _display_events(
+        event_queue,
+        len(workers),
+        len(operators),
+        completed_offset=completed_offset,
+        total_events=total_events,
+    )
+    for worker in workers:
+        worker.join()
+    return completed
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -914,25 +1039,80 @@ def main(argv: list[str] | None = None) -> int:
                 check=True,
             )
 
-    work_queue: Queue = Queue()
-    event_queue: Queue = Queue()
-    for operator in operators:
-        work_queue.put(operator)
-    workers = [Process(target=_worker, args=(gpu_id, work_queue, event_queue, config)) for gpu_id in gpu_ids]
-    for _ in workers:
-        work_queue.put(None)
-    for worker in workers:
-        worker.start()
-    _display_events(event_queue, len(workers), len(operators))
-    for worker in workers:
-        worker.join()
+    if selected_platform == "ascend-cann900" and os.environ.get("FLAGRAND_SKIP_ASCEND_PREBUILD") != "1":
+        os.environ.update(_prepare_ascend_baselines(operators, config.output_dir, gpu_ids[0]))
 
     result: dict[str, Any] = {}
-    for gpu_id in gpu_ids:
-        summary_file = config.output_dir / f"summary{gpu_id}.json"
-        if summary_file.exists():
-            result.update(json.loads(summary_file.read_text(encoding="utf-8")))
-            summary_file.unlink()
+    if selected_platform == "ascend-cann900" and len(gpu_ids) > 1:
+        total_events = len(operators) * 2
+        perf_workers_raw = os.environ.get("FLAGRAND_ASCEND_PERF_WORKERS", "").strip()
+        if perf_workers_raw:
+            perf_workers = int(perf_workers_raw)
+            if perf_workers <= 0:
+                raise ValueError(f"FLAGRAND_ASCEND_PERF_WORKERS must be positive, got {perf_workers_raw!r}")
+            perf_gpu_ids = gpu_ids[: min(len(gpu_ids), perf_workers)]
+        else:
+            perf_gpu_ids = gpu_ids[:1]
+
+        completed = _run_phase_workers(
+            gpu_ids,
+            "accuracy",
+            operators,
+            config,
+            completed_offset=0,
+            total_events=total_events,
+        )
+        pinfo(
+            f"Ascend performance phase using device(s) {perf_gpu_ids} "
+            "(set FLAGRAND_ASCEND_PERF_WORKERS to override)."
+        )
+        _run_phase_workers(
+            perf_gpu_ids,
+            "performance",
+            operators,
+            config,
+            completed_offset=completed,
+            total_events=total_events,
+        )
+        accuracy_results: dict[str, dict[str, Any]] = {}
+        performance_results: dict[str, dict[str, Any]] = {}
+        for gpu_id in gpu_ids:
+            acc_file = config.output_dir / f"accuracy_summary{gpu_id}.json"
+            if acc_file.exists():
+                accuracy_results.update(json.loads(acc_file.read_text(encoding="utf-8")))
+                acc_file.unlink()
+            perf_file = config.output_dir / f"performance_summary{gpu_id}.json"
+            if perf_file.exists():
+                performance_results.update(json.loads(perf_file.read_text(encoding="utf-8")))
+                perf_file.unlink()
+        for op_id in set(accuracy_results) | set(performance_results):
+            acc_entry = accuracy_results.get(op_id, {})
+            perf_entry = performance_results.get(op_id, {})
+            result[op_id] = {
+                "customized": True,
+                "device": perf_entry.get("device") or acc_entry.get("device"),
+                "accuracy": acc_entry.get("accuracy") or {"status": "Error", "duration": 0.0},
+                "performance": perf_entry.get("performance") or {"status": "Error", "duration": 0.0},
+            }
+    else:
+        work_queue: Queue = Queue()
+        event_queue: Queue = Queue()
+        for operator in operators:
+            work_queue.put(operator)
+        workers = [Process(target=_worker, args=(gpu_id, work_queue, event_queue, config)) for gpu_id in gpu_ids]
+        for _ in workers:
+            work_queue.put(None)
+        for worker in workers:
+            worker.start()
+        _display_events(event_queue, len(workers), len(operators))
+        for worker in workers:
+            worker.join()
+
+        for gpu_id in gpu_ids:
+            summary_file = config.output_dir / f"summary{gpu_id}.json"
+            if summary_file.exists():
+                result.update(json.loads(summary_file.read_text(encoding="utf-8")))
+                summary_file.unlink()
 
     ended_at = dt.datetime.now()
     duration = ended_at - started_at

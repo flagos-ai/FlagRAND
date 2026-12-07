@@ -119,3 +119,77 @@ def test_ascend_public_dispatch_preserves_validation_and_empty_offset(
     output = _FakeTensor(torch.float32, 0)
     assert ascend_ops.generate_uniform(generator, output) is output
     assert generator.offset == 11
+
+
+@pytest.mark.parametrize(
+    ("operation", "extra_kwargs", "distribution"),
+    (
+        (ascend_ops.generate_uniform_double, {}, "uniform_f64"),
+        (ascend_ops.generate_normal_double, {"mean": 1.25, "stddev": 0.5}, "normal_f64"),
+        (ascend_ops.generate_lognormal_double, {"mean": -0.5, "stddev": 0.75}, "lognormal_f64"),
+    ),
+)
+def test_ascend_f64_public_dispatch_reaches_prepared_helper_once(
+    monkeypatch: pytest.MonkeyPatch,
+    operation: Any,
+    extra_kwargs: dict[str, float],
+    distribution: str,
+) -> None:
+    calls: list[tuple[Any, ...]] = []
+
+    def fake_prepared(
+        out: object,
+        engine: Any,
+        count: int,
+        *,
+        distribution: str,
+        mean: float,
+        stddev: float,
+        device_index: int | None = None,
+    ) -> None:
+        calls.append((out, engine, count, distribution, mean, stddev, device_index))
+        engine.offset += count
+
+    monkeypatch.setattr(ascend_ops, "_generate_huawei910c_native_f64_prepared", fake_prepared)
+
+    generator = curand.create_generator(seed=19, offset=5)
+    output = _FakeTensor(torch.float64, 16)
+    result = operation(
+        generator,
+        output,
+        block_size=64,
+        num_warps=4,
+        **extra_kwargs,
+    )
+
+    assert result is output
+    assert output.numel_calls == 1
+    assert len(calls) == 1
+    assert calls[0][0] is output
+    assert calls[0][1] is generator.engine
+    assert calls[0][2] == 16
+    assert calls[0][3] == distribution
+    assert generator.offset == 21
+
+
+def test_ascend_f64_public_dispatch_validation_and_empty_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    generator = curand.create_generator(seed=7, offset=13)
+
+    with pytest.raises(TypeError, match="generate_lognormal_double"):
+        ascend_ops.generate_lognormal_double(
+            generator,
+            _FakeTensor(torch.float32, 1),
+            mean=0.0,
+            stddev=1.0,
+        )
+
+    monkeypatch.setattr(
+        ascend_ops,
+        "_generate_huawei910c_native_f64_prepared",
+        lambda *args, **kwargs: pytest.fail("empty output must not launch"),
+    )
+    output = _FakeTensor(torch.float64, 0)
+    assert ascend_ops.generate_lognormal_double(generator, output, mean=0.0, stddev=1.0) is output
+    assert generator.offset == 13

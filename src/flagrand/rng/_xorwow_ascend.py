@@ -22,6 +22,7 @@ from ._xorwow.ascend_bounded_math import bind_bounded_math
 from ._xorwow.ascend_kernels import _next_i32
 
 _OPTIONS = (4, False, False)
+_SYNC_OPTIONS = (4, False, True)
 _WINDOW_MAX_N = 16386
 _WINDOW_BUDGET = 262144
 
@@ -335,7 +336,7 @@ class _XorwowNormal64Window:
             (triton.cdiv(n, prefill_b),),
             (state, self.snap, raw, n),
             (self.streams, self.calls, prefill_b),
-            _OPTIONS,
+            _SYNC_OPTIONS,
             specialization_key=("prefill", device, self.streams, self.calls, integer_specialization_key(n)),
         )
         stage_k = ("win_stage", device, integer_specialization_key(total_p))
@@ -382,7 +383,7 @@ class _XorwowNormal64Window:
             (triton.cdiv(self.n, sync_b),),
             (self.state, self.snap, self.n, idx),
             (self.streams, sync_b),
-            _OPTIONS,
+            _SYNC_OPTIONS,
             specialization_key=(
                 "sync_state",
                 self.device,

@@ -13,6 +13,7 @@ from flagrand.runtime.specialization import integer_specialization_key
 
 from ._mrg32k3a_ascend_active import tile_count
 from ._mrg32k3a_ascend_lookahead import BLOCK as LOOKAHEAD_BLOCK
+from ._mrg32k3a_ascend_lookahead import MAX_NORMAL32_OUTPUTS as LOOKAHEAD_MAX_NORMAL32_OUTPUTS
 from ._mrg32k3a_ascend_lookahead import MAX_OUTPUTS as LOOKAHEAD_MAX_OUTPUTS
 from ._mrg32k3a_ascend_lookahead import MAX_STREAMS as LOOKAHEAD_MAX_STREAMS
 from ._mrg32k3a_ascend_lookahead import MAX_UNIFORM_OUTPUTS as LOOKAHEAD_MAX_UNIFORM_OUTPUTS
@@ -93,6 +94,17 @@ def generate(engine, out, distribution, *, mean=0.0, stddev=1.0, **kwargs):
     n = out.numel()
     if not n:
         return out
+    if (
+        paired
+        and n <= LOOKAHEAD_MAX_NORMAL32_OUTPUTS
+        and n % 2 == 0
+        and out.is_contiguous()
+        and engine.nstreams % 16 == 0
+        and engine.nstreams <= LOOKAHEAD_MAX_STREAMS
+        and n <= engine.nstreams
+        and not engine._normal_has_spare.get(False, False)
+    ):
+        return _generate_normal32_window(engine, out, distribution)
     if engine._ascend_normal64_window is not None:
         engine._flush_ascend_window()
     config = (n, out.dtype, out.device, distribution, engine.nstreams)
@@ -299,6 +311,27 @@ def _generate_normal64(engine, out, distribution, **kwargs):
         distribution,
         PREFETCH_CALLS,
         _generate_normal64_staged,
+        lookahead_launcher(),
+        tile_count,
+        LOOKAHEAD_BLOCK,
+    )
+    engine._ascend_normal64_window = window
+    return window.commit(engine, out, window.handle)
+
+
+def _generate_normal32_window(engine, out, distribution):
+    window = engine._ascend_normal64_window
+    if window is not None:
+        handle = window.try_match_stream(engine, out, distribution)
+        if handle is not None:
+            return window.commit(engine, out, handle)
+        engine._flush_ascend_window()
+    window = Normal64Window(
+        engine,
+        out,
+        distribution,
+        PREFETCH_CALLS,
+        _generate_direct_uncached,
         lookahead_launcher(),
         tile_count,
         LOOKAHEAD_BLOCK,

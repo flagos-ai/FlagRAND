@@ -122,23 +122,37 @@ class NativeAclnnUniform64Generator:
         self.close()
 
 
+def _measure_stable_floor_ms(operation, synchronize, *, max_attempts: int = 3) -> float:
+    """Measure a small-tensor dispatch floor while rejecting transient host spikes."""
+    best_med = float("inf")
+    best_min = float("inf")
+    for _ in range(max_attempts):
+        metrics = measure(operation, _CALIBRATION_PROFILE, synchronize=synchronize)
+        med = float(metrics["total_ms_median"])
+        low = float(metrics["total_ms_min"])
+        if med <= 0.5 and med <= 1.5 * low:
+            return med
+        best_med = min(best_med, med)
+        best_min = min(best_min, low)
+    if best_med > 0.5 and best_med > 2.0 * best_min:
+        return best_min
+    return best_med
+
+
 @lru_cache(maxsize=8)
 def calibrate_fp64_dispatch_floors(api: str, device_index: int, seed: int, build_dir_str: str) -> tuple[float, float]:
     device = f"npu:{device_index}"
     rt_out = torch.empty(2, dtype=torch.float32, device=device)
     with NativeRuntimeGenerator(rt_out, api, seed, None, f"{build_dir_str}/runtime") as rt_gen:
-        rt_metrics = measure(rt_gen.generate, _CALIBRATION_PROFILE, synchronize=rt_gen.synchronize)
-    aivec_floor_ms = float(rt_metrics["total_ms_median"])
+        aivec_floor_ms = _measure_stable_floor_ms(rt_gen.generate, rt_gen.synchronize)
 
     f64_out = torch.empty(2, dtype=torch.float64, device=device)
     if api == "uniform":
         with NativeAclnnUniform64Generator(f64_out, api, seed, None, f"{build_dir_str}/aclnn") as ac_gen:
-            ac_metrics = measure(ac_gen.generate, _CALIBRATION_PROFILE, synchronize=ac_gen.synchronize)
-        aicpu_floor_ms = float(ac_metrics["total_ms_median"])
+            aicpu_floor_ms = _measure_stable_floor_ms(ac_gen.generate, ac_gen.synchronize)
     else:
         with NativeCannGenerator(f64_out, api, seed, None, f"{build_dir_str}/graph") as gr_gen:
-            gr_metrics = measure(gr_gen.generate, _CALIBRATION_PROFILE, synchronize=gr_gen.synchronize)
-        aicpu_floor_ms = float(gr_metrics["total_ms_median"])
+            aicpu_floor_ms = _measure_stable_floor_ms(gr_gen.generate, gr_gen.synchronize)
     return aivec_floor_ms, aicpu_floor_ms
 
 

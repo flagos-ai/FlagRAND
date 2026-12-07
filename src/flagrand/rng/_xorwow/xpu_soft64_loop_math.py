@@ -8,27 +8,27 @@ isCloseUnrollControl=True to retain loops through the XPU pass pipeline.
 import triton
 import triton.language as tl
 
-from .soft64_math import COS_COEFF, EXP_COEFF, LN2, LOG_COEFF, SIN_COEFF, add, mul, sub
+from .soft64_math import LN2_0, LN2_1, LN2_2, _coeff_scalar, add, mul, sub
 
 
 @triton.jit
 def _polynomial_coefficient(k, KIND: tl.constexpr, COMPONENT: tl.constexpr):
     if KIND == 0:
-        value = tl.full((), LOG_COEFF[0][COMPONENT], tl.float32)
+        value = _coeff_scalar(0, 0, COMPONENT)
         for j in tl.static_range(1, 18):
-            value = tl.where(k == j, tl.full((), LOG_COEFF[j][COMPONENT], tl.float32), value)
+            value = tl.where(k == j, _coeff_scalar(0, j, COMPONENT), value)
     elif KIND == 1:
-        value = tl.full((), SIN_COEFF[0][COMPONENT], tl.float32)
+        value = _coeff_scalar(1, 0, COMPONENT)
         for j in tl.static_range(1, 13):
-            value = tl.where(k == j, tl.full((), SIN_COEFF[j][COMPONENT], tl.float32), value)
+            value = tl.where(k == j, _coeff_scalar(1, j, COMPONENT), value)
     elif KIND == 2:
-        value = tl.full((), COS_COEFF[0][COMPONENT], tl.float32)
+        value = _coeff_scalar(2, 0, COMPONENT)
         for j in tl.static_range(1, 14):
-            value = tl.where(k == j, tl.full((), COS_COEFF[j][COMPONENT], tl.float32), value)
+            value = tl.where(k == j, _coeff_scalar(2, j, COMPONENT), value)
     else:
-        value = tl.full((), EXP_COEFF[0][COMPONENT], tl.float32)
+        value = _coeff_scalar(3, 0, COMPONENT)
         for j in tl.static_range(1, 25):
-            value = tl.where(k == j, tl.full((), EXP_COEFF[j][COMPONENT], tl.float32), value)
+            value = tl.where(k == j, _coeff_scalar(3, j, COMPONENT), value)
     return value
 
 
@@ -60,9 +60,9 @@ def log(a0, a1, a2):
     d0, d1, d2 = add(m0, m1, m2, 1.0, z, z)
     y0, y1, y2 = div(n0, n1, n2, d0, d1, d2)
     v0, v1, v2 = mul(y0, y1, y2, y0, y1, y2)
-    p0 = tl.full(a0.shape, LOG_COEFF[17][0], tl.float32)
-    p1 = tl.full(a0.shape, LOG_COEFF[17][1], tl.float32)
-    p2 = tl.full(a0.shape, LOG_COEFF[17][2], tl.float32)
+    p0 = tl.full(a0.shape, 0.02857142873108387, tl.float32)
+    p1 = tl.full(a0.shape, -1.5965530286710106e-10, tl.float32)
+    p2 = tl.full(a0.shape, 4.3615906075038e-18, tl.float32)
     for i in tl.range(0, 17):
         k = 16 - i
         p0, p1, p2 = mul(p0, p1, p2, v0, v1, v2)
@@ -79,9 +79,9 @@ def log(a0, a1, a2):
         e.to(tl.float32),
         z,
         z,
-        tl.full(a0.shape, LN2[0], tl.float32),
-        tl.full(a0.shape, LN2[1], tl.float32),
-        tl.full(a0.shape, LN2[2], tl.float32),
+        tl.full(a0.shape, LN2_0, tl.float32),
+        tl.full(a0.shape, LN2_1, tl.float32),
+        tl.full(a0.shape, LN2_2, tl.float32),
     )
     return add(p0, p1, p2, q0, q1, q2)
 
@@ -105,9 +105,9 @@ def sqrt(a0, a1, a2):
 @triton.jit
 def sincos_reduced(a0, a1, a2):
     v0, v1, v2 = mul(a0, a1, a2, a0, a1, a2)
-    s0 = tl.full(a0.shape, SIN_COEFF[12][0], tl.float32)
-    s1 = tl.full(a0.shape, SIN_COEFF[12][1], tl.float32)
-    s2 = tl.full(a0.shape, SIN_COEFF[12][2], tl.float32)
+    s0 = tl.full(a0.shape, 6.446950340479164e-26, tl.float32)
+    s1 = tl.full(a0.shape, -5.609469144028533e-34, tl.float32)
+    s2 = tl.full(a0.shape, 9.547046437444979e-42, tl.float32)
     for i in tl.range(0, 12):
         k = 11 - i
         s0, s1, s2 = mul(s0, s1, s2, v0, v1, v2)
@@ -120,9 +120,9 @@ def sincos_reduced(a0, a1, a2):
             _polynomial_coefficient(k, 1, 2),
         )
     s0, s1, s2 = mul(s0, s1, s2, a0, a1, a2)
-    c0 = tl.full(a0.shape, COS_COEFF[13][0], tl.float32)
-    c1 = tl.full(a0.shape, COS_COEFF[13][1], tl.float32)
-    c2 = tl.full(a0.shape, COS_COEFF[13][2], tl.float32)
+    c0 = tl.full(a0.shape, -2.4795962847996784e-27, tl.float32)
+    c1 = tl.full(a0.shape, 2.157488154394507e-35, tl.float32)
+    c2 = tl.full(a0.shape, -5.885453550164232e-43, tl.float32)
     for i in tl.range(0, 13):
         k = 12 - i
         c0, c1, c2 = mul(c0, c1, c2, v0, v1, v2)
@@ -145,14 +145,14 @@ def exp_scaled(a0, a1, a2):
         k.to(tl.float32),
         z,
         z,
-        tl.full(a0.shape, LN2[0], tl.float32),
-        tl.full(a0.shape, LN2[1], tl.float32),
-        tl.full(a0.shape, LN2[2], tl.float32),
+        tl.full(a0.shape, LN2_0, tl.float32),
+        tl.full(a0.shape, LN2_1, tl.float32),
+        tl.full(a0.shape, LN2_2, tl.float32),
     )
     r0, r1, r2 = sub(a0, a1, a2, q0, q1, q2)
-    p0 = tl.full(a0.shape, EXP_COEFF[24][0], tl.float32)
-    p1 = tl.full(a0.shape, EXP_COEFF[24][1], tl.float32)
-    p2 = tl.full(a0.shape, EXP_COEFF[24][2], tl.float32)
+    p0 = tl.full(a0.shape, 1.6117375912827668e-24, tl.float32)
+    p1 = tl.full(a0.shape, -2.0186648406604e-32, tl.float32)
+    p2 = tl.full(a0.shape, -3.6847143119421065e-41, tl.float32)
     for i in tl.range(0, 24):
         j = 23 - i
         p0, p1, p2 = mul(p0, p1, p2, r0, r1, r2)

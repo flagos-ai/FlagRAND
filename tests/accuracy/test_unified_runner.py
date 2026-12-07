@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import sys
+import threading
 from pathlib import Path
 from queue import SimpleQueue
+from types import SimpleNamespace
 
 import pytest
 
@@ -526,3 +529,142 @@ def test_missing_native_baseline_is_reported_as_skipped(tmp_path) -> None:
     assert result["status"] == "Skipped"
     assert result["reason"] == "corex_curand: CURAND_STATUS_DOUBLE_PRECISION_REQUIRED (1 shapes)"
     assert result["data"] == {"fp64": {"result": "Unknown", "details": {}, "speedup": 0.0}}
+
+
+class _ThreadProcess:
+    def __init__(self, target, args=()):
+        self._thread = threading.Thread(target=target, args=args, daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def join(self) -> None:
+        self._thread.join()
+
+
+def test_ascend_multi_card_runs_all_accuracy_before_performance(tmp_path, monkeypatch) -> None:
+    import tools.run_tests as runner
+
+    lock = threading.Lock()
+    events: list[tuple[str, str, int]] = []
+
+    def fake_accuracy(gpu_id: int, operator: dict, config: RunnerConfig) -> dict:
+        with lock:
+            events.append(("accuracy", str(operator["id"]), gpu_id))
+        return {"status": "Passed", "duration": 0.1, "passed": 1, "failed": 0, "skipped": 0, "total": 1}
+
+    def fake_performance(gpu_id: int, operator: dict, config: RunnerConfig) -> dict:
+        op_id = str(operator["id"])
+        with lock:
+            events.append(("performance", op_id, gpu_id))
+        return {
+            "status": "Passed",
+            "duration": 0.2,
+            "data": {
+                "fp32" if op_id != "raw32" else "int32": {
+                    "result": "OK",
+                    "details": {"(1024,)": {"base": 0.1, "gems": 0.08, "speedup": 1.25}},
+                    "speedup": 1.25,
+                }
+            },
+        }
+
+    monkeypatch.setenv("FLAGRAND_SKIP_ASCEND_PREBUILD", "1")
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "3,6")
+    monkeypatch.delenv("FLAGRAND_ASCEND_PERF_WORKERS", raising=False)
+    monkeypatch.setattr(runner, "detect_platform", lambda: "ascend-cann900")
+    monkeypatch.setattr(
+        runner,
+        "probe_env",
+        lambda platform: {
+            "architecture": "aarch64",
+            "torch": {"version": "2.13.0", "device_count": 2},
+            "triton": {"version": "3.5.1"},
+            "flagrand": {"vendor": "ascend"},
+        },
+    )
+    monkeypatch.setattr(runner, "Process", _ThreadProcess)
+    monkeypatch.setattr(runner, "Queue", queue.Queue)
+    monkeypatch.setattr(runner, "run_accuracy", fake_accuracy)
+    monkeypatch.setattr(runner, "run_performance", fake_performance)
+
+    out_dir = tmp_path / "barrier_all"
+    rc = runner.main(["--gpus", "all", "--ops", "raw32,uniform_f32,normal_f32", "--output-dir", str(out_dir)])
+    assert rc == 0
+    phases = [phase for phase, _, _ in events]
+    first_perf_idx = phases.index("performance")
+    assert all(p == "accuracy" for p in phases[:first_perf_idx])
+    assert all(p == "performance" for p in phases[first_perf_idx:])
+    assert first_perf_idx == 3
+    perf_gpus = {gpu_id for phase, _, gpu_id in events if phase == "performance"}
+    assert perf_gpus == {0}
+
+    api_summary = json.loads((out_dir / "api_summary.json").read_text(encoding="utf-8"))
+    summary = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
+    assert set(api_summary["result"]) == {"raw32", "uniform_f32", "normal_f32"}
+    assert "result" in summary
+    for op_id in ("raw32", "uniform_f32", "normal_f32"):
+        assert api_summary["result"][op_id]["accuracy"]["status"] == "Passed"
+        assert api_summary["result"][op_id]["performance"]["status"] == "Passed"
+
+    events.clear()
+    monkeypatch.setenv("FLAGRAND_ASCEND_PERF_WORKERS", "2")
+    out_dir_two_perf = tmp_path / "barrier_perf2"
+    rc2 = runner.main(
+        ["--gpus", "all", "--ops", "raw32,uniform_f32,normal_f32", "--output-dir", str(out_dir_two_perf)]
+    )
+    assert rc2 == 0
+    api_summary2 = json.loads((out_dir_two_perf / "api_summary.json").read_text(encoding="utf-8"))
+    assert set(api_summary2["result"]) == {"raw32", "uniform_f32", "normal_f32"}
+
+
+def test_aivec_stable_floor_measurement_rejects_transient_spikes(monkeypatch) -> None:
+    pytest.importorskip("torch")
+    if "torch_npu" not in sys.modules:
+        monkeypatch.setitem(sys.modules, "torch_npu", SimpleNamespace())
+
+    from benchmark.ascend_910c import aivec
+
+    clean_calls = iter([{"total_ms_median": 0.045, "total_ms_min": 0.041}])
+    monkeypatch.setattr(aivec, "measure", lambda *args, **kwargs: next(clean_calls))
+    assert aivec._measure_stable_floor_ms(lambda: None, lambda: None) == pytest.approx(0.045)
+
+    spike_calls = iter(
+        [
+            {"total_ms_median": 15.0, "total_ms_min": 0.08},
+            {"total_ms_median": 12.0, "total_ms_min": 0.06},
+            {"total_ms_median": 8.0, "total_ms_min": 0.07},
+        ]
+    )
+    monkeypatch.setattr(aivec, "measure", lambda *args, **kwargs: next(spike_calls))
+    assert aivec._measure_stable_floor_ms(lambda: None, lambda: None) == pytest.approx(0.06)
+
+
+def test_ascend_worker_defaults_host_threads_to_one(monkeypatch) -> None:
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "2,6")
+    for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+        monkeypatch.delenv(var, raising=False)
+    env = worker_env("ascend-cann900", 1)
+    assert env["OMP_NUM_THREADS"] == "1"
+    assert env["OPENBLAS_NUM_THREADS"] == "1"
+    assert env["MKL_NUM_THREADS"] == "1"
+
+    monkeypatch.setenv("OMP_NUM_THREADS", "4")
+    env_override = worker_env("ascend-cann900", 0)
+    assert env_override["OMP_NUM_THREADS"] == "4"
+
+
+def test_ascend_timing_pilot_recovers_from_transient_spike(monkeypatch) -> None:
+    pytest.importorskip("torch")
+    from benchmark.ascend_910c import timing
+    from benchmark.ascend_910c.config import Profile
+
+    # Force Event creation fallback cleanly on CPU-only test environments.
+    monkeypatch.setattr(timing, "_make_events", lambda errors: (None, None))
+    # Pilot pairs: [0.000s -> 0.020s (20ms spike)], [0.020s -> 0.02015s (0.15ms)], then 0.001s steps.
+    stamps = iter([0.0, 0.020, 0.020, 0.02015, *[1.0 + i * 0.001 for i in range(40)]])
+    monkeypatch.setattr(timing.time, "perf_counter", lambda: next(stamps))
+
+    profile = Profile("test", (128,), warmup=0, repeats=3, timing_budget_ms=100.0)
+    res = timing.measure(lambda: None, profile, synchronize=lambda: None)
+    assert res["timing_calls_per_repeat"] >= 500
