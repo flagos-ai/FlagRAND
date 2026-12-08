@@ -364,32 +364,38 @@ python3 -m benchmark.run_muxi \
 输出包含 `Acceptance status: pass (7/7 APIs meeting target)` 和
 `Completed 216 records with 0 failure(s).`
 
-## 6. 海光 BW1000 / DTK 26.04
+## 6. 海光 BW1000 / DTK 26.10
 
 ### 6.1 获取源码
 
-在宿主机克隆指定分支，并记录本次验收的代码版本。
+在宿主机或容器工作目录克隆指定分支，并记录本次验收的代码版本。
 
 ```bash
 git clone --branch "${FLAGRAND_REF:-main}" --single-branch \
-  git@github.com:flagos-ai/FlagRAND.git FlagRAND
+  https://github.com/flagos-ai/FlagRAND.git FlagRAND
 cd FlagRAND
 git rev-parse HEAD
 ```
 
 
-### 6.2 使用 DTK 环境
+### 6.2 准备 DTK 环境与安装 FlagRAND
 
-复用匹配驱动的 DTK 容器/环境。已验证环境为 DTK 26.04、PyTorch 2.10.0、
-HIP 6.3.26113、Triton 3.6.0 / FlagTree 0.6.0+hcu.git46341ffa，
-Triton target 为 `hip / gfx936 / warp_size=64`。
-可以直接使用flagtree/flagos镜像
+复用匹配驱动的 DTK 容器/环境。最新已验证环境为 `harbor.baai.ac.cn/flagos-lab/flagos-runtime-hygon-dtk26.10-platform:2.3.0`（DTK 26.10、PyTorch `2.13.0+dtk2610.2610261432.gefb4e1`、HIP `7.2.26365`、Python `3.12.13`、Triton `3.6.0` / FlagTree `0.7.1a1+hcu3.6`，Triton target 为 `hip / gfx936 / warp_size=64`）；同时兼容 DTK 26.04（PyTorch 2.10.0、HIP 6.3.26113）。
+
+运行项目安装脚本创建 `.venv` 并安装开发/测试依赖与 FlagRAND：
+
+```bash
+./setup.sh hygon
+```
+
+> 注意：在 DTK 26.10 镜像中，`/flagos` 本身是一个虚拟环境，**不可**直接运行裸 `python3 -m venv --system-site-packages .venv`；`./setup.sh hygon` 会自动写入 `.pth` 链接以继承容器内的 PyTorch 与 FlagTree/Triton。
 
 ### 6.3 检查设备与原生库
 
 ```bash
+source scripts/ci/backend_env.sh hygon
 bash tools/gpu_check_hygon.sh
-"$PYTHON_BIN" - <<'PY'
+.venv/bin/python - <<'PY'
 import torch
 from triton.runtime import driver
 print("torch:", torch.__version__, "HIP:", torch.version.hip)
@@ -398,25 +404,26 @@ print("device:", torch.cuda.get_device_name(0))
 PY
 ```
 
-原生基准是 `/opt/dtk/lib/libhiprand.so`，已测版本值 `300200`；其他安装位置可设置
-`FLAGRAND_HIPRAND_PATH`。实际库路径和版本随正式矩阵写入各 API 的 `manifest.json`。
+DTK 26.10 原生基准为 `/opt/dtk-26.10/lib/libhiprand.so.1.1`（`hiprandGetVersion=400200`；DTK 26.04 为 `/opt/dtk/lib/libhiprand.so`，版本值 `300200`）；其他安装位置可设置 `FLAGRAND_HIPRAND_PATH`。实际库路径和版本随正式矩阵写入各 API 的 `manifest.json`。
 
 ### 6.4 正确性和正式验收
 
+先通过 `hy-smi` 确认空闲物理卡号，同时设置 `HIP_VISIBLE_DEVICES` 与 `CUDA_VISIBLE_DEVICES` 隔离物理卡，再运行全量 32 API 正式验收：
+
 ```bash
+export HIP_VISIBLE_DEVICES=0 CUDA_VISIBLE_DEVICES=0   # 替换为 hy-smi 查到的空闲卡号
 export FLAGRAND_RUN_ID="hygon_$(date +%Y%m%d_%H%M%S)"
-FLAGRAND_PERF_PROFILE=acceptance \
-  bash scripts/delivery/run_hygon.sh
+bash scripts/delivery/run_hygon.sh
 export SUMMARY="$PWD/hygon_results/ci_${FLAGRAND_RUN_ID}/summary.json"
 ```
 
-该脚本调用与其他芯片相同的 `scripts/ci/run_backend_ci.sh hygon`。
+`scripts/delivery/run_hygon.sh` 默认设置 `FLAGRAND_PERF_PROFILE=acceptance`、`FLAGRAND_STAGES=all`（覆盖全部 32 个 API / 9 个交付组），且在存在 `.venv/bin/python` 时自动优先使用 `.venv/bin/python`，底层调用与其他芯片相同的 `scripts/ci/run_backend_ci.sh hygon`。
 
 
 
 ## 7. 校验 summary.json 和每个 API 的原生性能
 
-使用刚完成的验收根目录 `summary.json`，并保留其旁边的七个 API 子目录。
+使用刚完成的验收根目录 `summary.json`，并保留其旁边的 API 子目录。
 
 ```bash
 PYTHON_BIN="${PYTHON_BIN:-$PWD/.venv/bin/python}"
@@ -424,9 +431,10 @@ PYTHON_BIN="${PYTHON_BIN:-$PWD/.venv/bin/python}"
   --output "$(dirname "$SUMMARY")/acceptance_check.json"
 ```
 
-脚本核对根字段 `timestamp / total_duration / env / result`、五个交付项、正确性计数，
+脚本核对根字段 `timestamp / total_duration / env / result`、基础交付项与正确性计数，
 再按当前源码中各后端的固定配置核对每个 API 的全部 shape，直接从原生库和 FlagRAND 的
 `records.jsonl` 重算 `total_ms_median` 比值，并与 `summary.json` 的逐 shape 值和均值核对。
+当执行全量 32 API（`--stages all` / `FLAGRAND_STAGES=all`）时，脚本还会校核全部 9 个交付组及 `performance_statistics.json` 中 `XORWOW`、`MRG32K3A`、`MTGP32`、`POISSON` 四个扩展算子族的 `complete_api_family` 与 `meets_target`。
 
 七个 API 均完整且均值 `>= 0.95x` 时，最后一行为：
 

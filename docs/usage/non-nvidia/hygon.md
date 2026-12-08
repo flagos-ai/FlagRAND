@@ -254,13 +254,17 @@ Triton `3.6.0`, FlagTree `0.7.1a1+hcu3.6`):
 
 ```bash
 ./setup.sh hygon
+source scripts/ci/backend_env.sh hygon
+bash tools/gpu_check_hygon.sh
 export HIP_VISIBLE_DEVICES=1 CUDA_VISIBLE_DEVICES=1
 export FLAGRAND_RUN_ID=dtk2610_32ops
-FLAGRAND_PERF_PROFILE=acceptance FLAGRAND_STAGES=all bash scripts/ci/run_backend_ci.sh hygon
+bash scripts/delivery/run_hygon.sh
+.venv/bin/python tools/check_acceptance.py "$PWD/hygon_results/ci_${FLAGRAND_RUN_ID}/summary.json"
 ```
 
-`scripts/delivery/run_hygon.sh` also defaults `FLAGRAND_STAGES=all` and
-`FLAGRAND_PERF_PROFILE=acceptance`. For `flagos-optest` CI verification:
+`scripts/delivery/run_hygon.sh` automatically prefers `.venv/bin/python` when present,
+defaults `FLAGRAND_STAGES=all` and `FLAGRAND_PERF_PROFILE=acceptance`, and invokes
+`scripts/ci/run_backend_ci.sh hygon`. For `flagos-optest` CI verification:
 
 ```bash
 FLAGRAND_PLATFORM=hygon FLAGRAND_PERF_PROFILE=smoke \
