@@ -7,3 +7,5 @@ backends:
     enabled: true
   Ascend-CANN9:
     enabled: true
+  Hygon-BW1000:
+    enabled: true

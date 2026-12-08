@@ -2,7 +2,8 @@ import json
 
 from benchmark.hygon_matrix.config import ALL_DISTRIBUTIONS, MATRIX_SHAPE_MAP
 from benchmark.nvidia_matrix.config import MATRIX_SHAPE_MAP as NVIDIA_SHAPES
-from benchmark.summary_json import build_summary
+from benchmark.rng_delivery.config import OPERATORS
+from benchmark.summary_json import aggregate_delivery_results, build_performance_statistics, build_summary
 from tools.run_tests import (
     RunnerConfig,
     _accuracy_test_paths,
@@ -13,15 +14,25 @@ from tools.run_tests import (
 )
 
 
-def test_hygon_uses_seven_api_matrix_and_unified_runner(tmp_path):
+def test_hygon_uses_full_32_api_matrix_and_unified_runner(tmp_path):
     assert MATRIX_SHAPE_MAP == NVIDIA_SHAPES
-    assert supported_operator_ids("hygon") == set(ALL_DISTRIBUTIONS)
+    assert supported_operator_ids("hygon") == set(ALL_DISTRIBUTIONS) | set(OPERATORS)
     config = RunnerConfig(tmp_path, "hygon", "acceptance", True, 60)
     command = _performance_command(0, "normal_f64", tmp_path, config)
     assert command[command.index("-m") + 1] == "benchmark.run_hygon"
     assert command[command.index("--profile") + 1] == "matrix"
+    family_command = _performance_command(0, "xorwow_normal_f64", tmp_path, config)
+    assert family_command[family_command.index("-m") + 1] == "benchmark.run_rng_delivery"
+    assert family_command[family_command.index("--profile") + 1] == "matrix"
+    assert family_command[family_command.index("--platform") + 1] == "hygon"
     for op in get_ops_from_inventory():
-        assert [p.name for p in _accuracy_test_paths(op, "hygon")] == ["test_philox_cuda.py", "test_philox_hygon.py"]
+        if op["id"] in OPERATORS:
+            assert [p.name for p in _accuracy_test_paths(op, "hygon")] == ["test_rng_families.py"]
+        else:
+            assert [p.name for p in _accuracy_test_paths(op, "hygon")] == [
+                "test_philox_cuda.py",
+                "test_philox_hygon.py",
+            ]
 
 
 def test_hygon_children_keep_the_selected_physical_gpu(monkeypatch):
@@ -61,3 +72,49 @@ def test_hygon_shared_summary_uses_native_baseline_and_shape_mean():
             assert data["speedup"] == 1.25
             assert data["details"]["(4096,)"] == {"base": 0.03, "gems": 0.06, "speedup": 0.5}
     json.dumps(result, allow_nan=False)
+
+
+def test_hygon_32_api_aggregation_produces_nine_groups_and_strict_arithmetic_stats():
+    api_results = {}
+    for op_id in tuple(ALL_DISTRIBUTIONS) + OPERATORS:
+        dtype = (
+            "int32"
+            if op_id == "raw32" or op_id.endswith(("raw32", "poisson"))
+            else ("fp64" if op_id.endswith("f64") else "fp32")
+        )
+        point_key = "(1024,);lambda=10" if op_id.endswith("poisson") else "(1024,)"
+        api_results[op_id] = {
+            "customized": True,
+            "accuracy": {"total": 1, "passed": 1, "failed": 0, "skipped": 0, "details": {}, "status": "Passed"},
+            "performance": {
+                "status": "Passed",
+                "complete_shape_set": True,
+                "data": {
+                    dtype: {
+                        "result": "OK",
+                        "details": {point_key: {"base": 0.12, "gems": 0.10, "speedup": 1.2}},
+                        "speedup": 1.2,
+                    }
+                },
+            },
+        }
+    summary = aggregate_delivery_results(api_results, platform="hygon")
+    assert list(summary) == [
+        "PHILOX4_32_10",
+        "RAW_BITS",
+        "UNIFORM",
+        "NORMAL",
+        "LOGNORMAL",
+        "XORWOW",
+        "MRG32K3A",
+        "MTGP32",
+        "POISSON",
+    ]
+    stats = build_performance_statistics(api_results, platform="hygon")
+    assert set(stats) == {"XORWOW", "MRG32K3A", "MTGP32", "POISSON"}
+    for family in stats.values():
+        assert family["complete_api_family"] is True
+        assert family["arithmetic_mean"] == 1.2
+        assert family["target_arithmetic_mean"] == 0.95
+        assert family["target_comparison"] == ">"
+        assert family["meets_target"] is True

@@ -48,6 +48,8 @@ def _performance_command(platform: str, profile: str, distribution: str) -> list
         ]
     elif platform == "ppu":
         command = [sys.executable, "-m", "benchmark.run_ppu", "--skip-torch-reference"]
+    elif platform == "hygon":
+        command = [sys.executable, "-m", "benchmark.run_hygon"]
     elif platform == "ascend_910c":
         command = [
             sys.executable,
@@ -62,7 +64,7 @@ def _performance_command(platform: str, profile: str, distribution: str) -> list
     command.extend(("--distributions", distribution))
 
     if profile == "acceptance":
-        if platform == "nvidia":
+        if platform in {"nvidia", "hygon"}:
             command.extend(("--profile", "matrix"))
         else:
             command.extend(("--profile", "full", "--acceptance-profile"))
@@ -142,4 +144,6 @@ def test_hardware_performance_api(distribution, request, record_property, tmp_pa
             from flagrand.runtime import device
 
             chip = device.torch_device_fn.get_device_name(0)
+        if platform == "hygon" and chip.strip().upper() == "BW":
+            chip = "BW1000"
         apply_external_baseline(distribution, record["details"], reference, platform, chip)

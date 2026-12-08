@@ -107,6 +107,26 @@ class AcceptanceCheckTests(unittest.TestCase):
         self.write(self.root / "normal_f64/accuracy_result.json", {})
         self.assertEqual(check(self.summary)["status"], "fail")
 
+    def test_full_32_api_summary_with_profile_passes(self):
+        self.payload["profile"] = "acceptance"
+        for fam in ("XORWOW", "MRG32K3A", "MTGP32", "POISSON"):
+            self.payload["result"][fam] = {
+                "customized": True,
+                "accuracy": {"total": 1, "passed": 1, "skipped": 0, "failed": 0, "status": "Passed", "details": {}},
+                "performance": {"status": "Passed", "test_case": fam, "data": {}},
+            }
+        self.write(self.summary, self.payload)
+        self.write(
+            self.root / "performance_statistics.json",
+            {
+                "result": {
+                    fam: {"complete_api_family": True, "meets_target": True}
+                    for fam in ("XORWOW", "MRG32K3A", "MTGP32", "POISSON")
+                }
+            },
+        )
+        self.assertEqual(check(self.summary)["status"], "pass")
+
 
 if __name__ == "__main__":
     unittest.main()

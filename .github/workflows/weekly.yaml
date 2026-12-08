@@ -10,7 +10,7 @@ on:
         required: true
         default: all
         type: choice
-        options: [all, NVIDIA-H20, BI-V150, PPU-ZW810E, Ascend-CANN9]
+        options: [all, NVIDIA-H20, BI-V150, PPU-ZW810E, Ascend-CANN9, Hygon-BW1000]
 
 permissions:
   contents: read
@@ -62,3 +62,4 @@ jobs:
       runner_label: ${{ matrix.runner_label }}
       gpu_check_script: ${{ matrix.gpu_check }}
       profile: ${{ matrix.profile }}
+      stages: ${{ matrix.stages || 'all' }}

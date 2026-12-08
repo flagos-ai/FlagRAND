@@ -7,16 +7,19 @@ import torch
 
 import flagrand
 from flagrand import curand
-from flagrand.rng import PhiloxGenerator
+from flagrand.rng import Mrg32k3aGenerator, Mtgp32Generator, PhiloxGenerator, XorwowGenerator
 
 pytestmark = [
     pytest.mark.accuracy,
 ]
 
 
-def test_public_surface_is_philox_only() -> None:
+def test_public_surface_exports_all_supported_generators() -> None:
     expected = {
         "CURAND_RNG_PSEUDO_PHILOX4_32_10",
+        "CURAND_RNG_PSEUDO_XORWOW",
+        "CURAND_RNG_PSEUDO_MRG32K3A",
+        "CURAND_RNG_PSEUDO_MTGP32",
         "CurandGenerator",
         "create_generator",
         "set_pseudo_random_generator_seed",
@@ -28,13 +31,20 @@ def test_public_surface_is_philox_only() -> None:
         "generate_normal_double",
         "generate_lognormal",
         "generate_lognormal_double",
+        "generate_poisson",
     }
     assert set(curand.__all__) == expected
     assert set(flagrand.__all__) == {
         "curand",
         "CURAND_RNG_PSEUDO_PHILOX4_32_10",
+        "CURAND_RNG_PSEUDO_XORWOW",
+        "CURAND_RNG_PSEUDO_MRG32K3A",
+        "CURAND_RNG_PSEUDO_MTGP32",
         "CurandGenerator",
         "PhiloxGenerator",
+        "XorwowGenerator",
+        "Mrg32k3aGenerator",
+        "Mtgp32Generator",
         "create_generator",
         "set_pseudo_random_generator_seed",
         "set_generator_offset",
@@ -51,7 +61,7 @@ def test_create_generator_accepts_philox_names(name: str) -> None:
 
 def test_create_generator_rejects_unshipped_generator() -> None:
     with pytest.raises(ValueError, match="Unsupported cuRAND rng_type"):
-        curand.create_generator("xorwow")
+        curand.create_generator("sobol")
 
 
 def test_seed_and_offset_mutators_validate_and_update_state() -> None:

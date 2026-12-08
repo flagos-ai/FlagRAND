@@ -56,6 +56,11 @@ jobs:
               BACKEND=ascend-cann900
               GPU_CHECK=tools/gpu_check_ascend.sh
               ;;
+            hygon|bw1000)
+              RUNNER=hygon
+              BACKEND=hygon
+              GPU_CHECK=tools/gpu_check_hygon.sh
+              ;;
             *)
               echo "Unsupported runner: $RUNNER" >&2
               exit 2
@@ -96,6 +101,7 @@ jobs:
             corex_results/
             ppu_results/
             ascend_910c_results/
+            hygon_results/
           if-no-files-found: warn
       - name: Comment result link
         if: success()

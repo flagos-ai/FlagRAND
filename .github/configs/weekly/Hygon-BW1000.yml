@@ -1,0 +1,5 @@
+backend: hygon
+runner_label: hygon
+gpu_check: tools/gpu_check_hygon.sh
+profile: acceptance
+stages: all

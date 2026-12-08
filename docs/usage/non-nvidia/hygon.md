@@ -241,3 +241,39 @@ This run ID is `4abbd70eb84941879227f0c0c428e351` on physical GPU 2 of the
 validated node. The original baseline data above remains a historical snapshot.
 
 Chinese delivery documents: [Hygon_BW1000_FlagRAND_性能正确性与实现说明](./Hygon_BW1000_FlagRAND_性能正确性与实现说明.md) and [Hygon_BW1000_FlagRAND_正确性验证策略](./Hygon_BW1000_FlagRAND_正确性验证策略.md).
+
+## Full 32-API acceptance on DTK 26.10 (2026-12-08)
+
+Full 32-API delivery (covering all nine summary groups: `PHILOX4_32_10`, `RAW_BITS`,
+`UNIFORM`, `NORMAL`, `LOGNORMAL`, `XORWOW`, `MRG32K3A`, `MTGP32`, and `POISSON`;
+2,080 paired configurations against `/opt/dtk-26.10/lib/libhiprand.so.1.1`,
+`hiprandGetVersion=400200`) was validated on BW1000 (`gfx936`, HCU 1) inside
+`harbor.baai.ac.cn/flagos-lab/flagos-runtime-hygon-dtk26.10-platform:2.3.0`
+(Ubuntu 24.04.4, Python 3.12.13, PyTorch `2.13.0+dtk2610.2610261432.gefb4e1`,
+Triton `3.6.0`, FlagTree `0.7.1a1+hcu3.6`):
+
+```bash
+./setup.sh hygon
+export HIP_VISIBLE_DEVICES=1 CUDA_VISIBLE_DEVICES=1
+export FLAGRAND_RUN_ID=dtk2610_32ops
+FLAGRAND_PERF_PROFILE=acceptance FLAGRAND_STAGES=all bash scripts/ci/run_backend_ci.sh hygon
+```
+
+`scripts/delivery/run_hygon.sh` also defaults `FLAGRAND_STAGES=all` and
+`FLAGRAND_PERF_PROFILE=acceptance`. For `flagos-optest` CI verification:
+
+```bash
+FLAGRAND_PLATFORM=hygon FLAGRAND_PERF_PROFILE=smoke \
+  .venv/bin/python -m pytest tests benchmark -m <operator_id> --quick --level core --record json --output optest.json
+```
+
+Summary of the DTK 26.10 32-API acceptance run (`total_duration=1:02:45`,
+`SUMMARY_JSON_CHECK=PASS`):
+
+- Accuracy: `32/32` APIs `Passed` (`370` unique passed, `39` platform-specific skipped, `0` failed; all `2,080` FlagRAND paired cases passed replay and statistical validation).
+- Performance (`hipRAND / FlagRAND` arithmetic mean per API, target `> 0.95x`):
+  - `Philox` (7 base APIs): `1.019x – 1.371x` (`raw32=1.371x`, `uniform_f32=1.328x`, `uniform_f64=1.098x`, `normal_f32=1.071x`, `normal_f64=1.077x`, `lognormal_f32=1.019x`, `lognormal_f64=1.044x`)
+  - `XORWOW` (8 APIs): family mean `1.164x`, APIs `1.075x – 1.512x`
+  - `MRG32K3A` (8 APIs): family mean `1.118x`, APIs `1.017x – 1.376x`
+  - `MTGP32` (8 APIs): family mean `1.228x`, APIs `1.104x – 1.538x`
+  - `POISSON` (4 generators): family mean `1.577x` (`philox=1.883x`, `xorwow=1.512x`, `mrg32k3a=1.376x`, `mtgp32=1.538x`)

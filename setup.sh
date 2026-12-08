@@ -37,7 +37,35 @@ if [[ "$BACKEND" == "iluvatar" ]]; then
 fi
 if [[ "$ILUVATAR_RUNTIME" != "image" ]]; then
     if [[ "$SYSTEM_SITE_PACKAGES" == "true" ]]; then
-        "${FLAGRAND_SYSTEM_PYTHON:-python3}" -m venv --system-site-packages .venv
+        SYSTEM_PYTHON="${FLAGRAND_SYSTEM_PYTHON:-python3}"
+        "$SYSTEM_PYTHON" -m venv --system-site-packages .venv
+        # If the host Python lives inside its own virtualenv (e.g., /flagos),
+        # the child .venv points to the base interpreter and needs a .pth link
+        # to inherit the parent virtualenv's site-packages.
+        "$SYSTEM_PYTHON" - "$PWD/.venv" <<'PY'
+import os
+import sys
+import sysconfig
+from pathlib import Path
+
+target = Path(sys.argv[1]).resolve()
+if Path(sys.prefix).resolve() != Path(sys.base_prefix).resolve() and Path(sys.prefix).resolve() != target:
+    parent_paths = list(
+        dict.fromkeys(
+            p
+            for p in (
+                sysconfig.get_path("purelib"),
+                sysconfig.get_path("platlib"),
+                *(item for item in sys.path if item.endswith(("/site-packages", "/dist-packages"))),
+            )
+            if p and Path(p).is_dir()
+        )
+    )
+    if parent_paths:
+        target_purelib = Path(sysconfig.get_path("purelib", vars={"base": str(target), "platbase": str(target)}))
+        target_purelib.mkdir(parents=True, exist_ok=True)
+        (target_purelib / "flagrand-parent-venv.pth").write_text("\n".join(parent_paths) + "\n", encoding="utf-8")
+PY
     else
         uv python install "$PYTHON_VERSION" --python-preference only-managed -q
         VENV_ARGS=(--python "$PYTHON_VERSION" --python-preference only-managed -q)

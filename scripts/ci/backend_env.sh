@@ -5,7 +5,7 @@ BACKEND="$1"
 
 case "$BACKEND" in
     hygon)
-        export DTK_HOME="${DTK_HOME:-/opt/dtk}"
+        export DTK_HOME="${DTK_HOME:-${DTKROOT:-/opt/dtk}}"
         export PATH="$DTK_HOME/bin:$PATH"
         export LD_LIBRARY_PATH="$DTK_HOME/lib:${LD_LIBRARY_PATH:-}"
         export FLAGRAND_VENDOR=hygon

@@ -245,7 +245,8 @@ def _hygon(n, distribution, dtype):
     config = dict(block=128, num_warps=2, rounds=1, num_stages=1, aligned=True)
     if n <= 4096:
         nstreams = 4096
-        config.update(block=256, num_warps=4, aligned=False, math_mode="native")
+        math_mode = "native" if distribution in ("raw32", "uniform") else ("reduced" if f64 else "hcu_sfu")
+        config.update(block=256, num_warps=4, aligned=False, math_mode=math_mode)
         evidence = "20260929T195604Z-hygon-r01-graph"
     elif distribution in ("raw32", "uniform"):
         nstreams = 32768

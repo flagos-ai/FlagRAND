@@ -53,9 +53,17 @@ def check(summary_path):
         if not condition:
             errors.append(message)
 
-    expect(set(summary) == {"timestamp", "total_duration", "env", "result"}, "root schema mismatch")
-    names = ["PHILOX4_32_10", "RAW_BITS", "UNIFORM", "NORMAL", "LOGNORMAL"]
-    expect(list(summary["result"]) == names, "delivery names/order mismatch")
+    required_root = {"timestamp", "total_duration", "env", "result"}
+    expect(
+        required_root <= set(summary) and set(summary) <= required_root | {"profile"},
+        "root schema mismatch",
+    )
+    base_names = ["PHILOX4_32_10", "RAW_BITS", "UNIFORM", "NORMAL", "LOGNORMAL"]
+    family_names = ["XORWOW", "MRG32K3A", "MTGP32", "POISSON"]
+    expect(
+        list(summary["result"]) in (base_names, base_names + family_names),
+        "delivery names/order mismatch",
+    )
     for name, result in summary["result"].items():
         expect(set(result) == {"customized", "accuracy", "performance"}, f"{name}: schema mismatch")
         accuracy = result["accuracy"]
@@ -67,6 +75,19 @@ def check(summary_path):
             accuracy["total"] == sum(accuracy[key] for key in ("passed", "failed", "skipped")),
             f"{name}: accuracy counts disagree",
         )
+        if name in family_names:
+            expect(
+                result["performance"].get("status") == "Passed",
+                f"{name}: performance {result['performance'].get('status')}",
+            )
+    if list(summary["result"]) == base_names + family_names:
+        stats_path = summary_path.parent / "performance_statistics.json"
+        if stats_path.exists():
+            stats = read(stats_path).get("result", {})
+            for fam in family_names:
+                fam_entry = stats.get(fam, {})
+                expect(fam_entry.get("complete_api_family") is True, f"{fam}: incomplete API family")
+                expect(fam_entry.get("meets_target") is True, f"{fam}: family does not meet target")
     expect(
         summary["result"]["PHILOX4_32_10"]
         == summary["result"]["RAW_BITS"]

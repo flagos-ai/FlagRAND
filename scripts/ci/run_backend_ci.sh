@@ -18,6 +18,9 @@ if [[ -n "${AVAILABLE_GPUS:-}" ]]; then
     if [[ "$BACKEND" == "ascend-cann900" ]]; then
         export ASCEND_RT_VISIBLE_DEVICES="$FIRST_DEVICE"
         export FLAGRAND_DEVICE=0
+    elif [[ "$BACKEND" == "hygon" ]]; then
+        export HIP_VISIBLE_DEVICES="$FIRST_DEVICE"
+        export CUDA_VISIBLE_DEVICES="$FIRST_DEVICE"
     else
         export CUDA_VISIBLE_DEVICES="$FIRST_DEVICE"
     fi

@@ -42,6 +42,17 @@ vendor/THead:
           - benchmark/run_ppu.py
           - scripts/**/*ppu*
 
+vendor/Hygon:
+  - changed-files:
+      - any-glob-to-any-file:
+          - src/flagrand/runtime/backend/_hygon/**
+          - src/flagrand/rng/*hygon*
+          - src/flagrand/fused/_internal/*hygon*
+          - benchmark/hygon_matrix/**
+          - benchmark/run_hygon*.py
+          - scripts/**/*hygon*
+          - tests/accuracy/test_*hygon*.py
+
 core:
   - changed-files:
       - any-glob-to-any-file:

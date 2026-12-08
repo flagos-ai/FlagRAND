@@ -25,6 +25,11 @@ on:
         required: false
         default: ''
         type: string
+      stages:
+        description: Operator maturity stages to run
+        required: false
+        default: stable
+        type: string
 
 permissions:
   contents: read
@@ -78,6 +83,7 @@ jobs:
         env:
           FLAGRAND_PERF_PROFILE: ${{ inputs.profile }}
           FLAGRAND_TEST_OP: ${{ inputs.operator }}
+          FLAGRAND_STAGES: ${{ inputs.stages }}
         run: bash scripts/ci/run_backend_ci.sh "${{ inputs.backend }}"
 
       - name: Upload FlagRAND results
