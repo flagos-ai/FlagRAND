@@ -112,11 +112,19 @@ fi
 HOST_UID="$(id -u)"
 HOST_GID="$(id -g)"
 
+PROXY_ARGS=()
+for var in http_proxy https_proxy no_proxy all_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY; do
+    if [[ -n "${!var:-}" ]]; then
+        PROXY_ARGS+=(-e "$var=${!var}")
+    fi
+done
+
 "${DOCKER_CMD[@]}" run --rm --privileged --ipc=host --shm-size=64g --network=host \
     -v /dev:/dev \
     -v /lib/modules:/lib/modules \
     -v "$PROJECT_DIR:/workspace" \
     -w /workspace \
+    "${PROXY_ARGS[@]}" \
     -e HOST_UID="$HOST_UID" \
     -e HOST_GID="$HOST_GID" \
     -e MODE="$MODE" \
