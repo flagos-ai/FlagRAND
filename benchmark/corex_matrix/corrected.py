@@ -17,6 +17,7 @@ from benchmark.corex_matrix.corrected_build import RECORD_ENV, prepare_corrected
 
 MRG_BASELINE = "corex_sdk_corrected_mrg"
 POISSON_BASELINE = "corex_sdk_raw_alias_poisson"
+UNIFORM_BASELINE = "corex_sdk_corrected_uniform"
 APIS = {"raw32": 0, "uniform_f32": 1, "normal_f32": 2, "lognormal_f32": 3, "poisson": 4}
 
 
@@ -68,8 +69,14 @@ class CorexCorrectedGenerator:
         return distribution, 0.0, 1.0, float(lam) if distribution == "poisson" else 0.0
 
     def generate(self, distribution, output, *, mean=0.0, stddev=1.0, lam=10.0):
-        if distribution != "poisson" and self.rng_type != 121:
-            raise ValueError("This corrected reference provides MRG FP32 APIs and four-generator Poisson")
+        if distribution not in APIS:
+            raise ValueError(f"Unsupported distribution {distribution!r} for CorexCorrectedGenerator")
+        if self.rng_type != 121 and not (
+            distribution == "poisson" or (distribution == "uniform_f32" and self.rng_type in (101, 141))
+        ):
+            raise ValueError(
+                "This corrected reference provides MRG FP32 APIs, XORWOW/MTGP32 uniform_f32, and four-generator Poisson"
+            )
         key = self._key(distribution, mean, stddev, lam)
         handle = self._handles.get(key)
         if handle is None:

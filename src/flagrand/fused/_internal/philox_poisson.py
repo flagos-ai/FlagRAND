@@ -4,9 +4,15 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 
 import triton
-from triton.runtime.jit import compute_spec_key, mangle_type
+
+try:
+    from triton.runtime.jit import compute_spec_key, mangle_type
+except ImportError:
+    compute_spec_key = None
+    mangle_type = None
 
 from flagrand.runtime.compiled_launcher import CachedKernelLauncher
+from flagrand.runtime.specialization import launch_specialization_key
 
 
 @dataclass
@@ -22,18 +28,24 @@ class _PreparedPoissonLaunch:
     def launch(self, out, threshold, aliases, counter):
         tensors = (out, threshold, aliases)
         args = tensors + (self.seed, counter, self.n)
-        # The fixed plan owns all scalars except counter. CoreX 4.4's actual
-        # binder helpers retain the counter ABI and divisibility specialization.
-        signature = (
-            out.device,
-            tuple((tensor.dtype, tensor.data_ptr()) for tensor in tensors),
-            mangle_type(counter),
-            compute_spec_key(counter),
-            self.launcher._kernel.debug,
-        )
-        return self.launcher.launch(
-            self.grid, args, self.constants, self.options, specialization_key=(self.context, signature)
-        )
+        kernel = self.launcher._kernel
+        if not hasattr(kernel, "device_caches") and compute_spec_key is not None and mangle_type is not None:
+            # The fixed plan owns all scalars except counter. CoreX 4.4's actual
+            # binder helpers retain the counter ABI and divisibility specialization.
+            signature = (
+                out.device,
+                tuple((tensor.dtype, tensor.data_ptr()) for tensor in tensors),
+                mangle_type(counter),
+                compute_spec_key(counter),
+                kernel.debug,
+            )
+            key = (self.context, signature)
+        else:
+            signatures = tuple((tensor.dtype, tensor.data_ptr() % 16 == 0) for tensor in tensors)
+            key = launch_specialization_key(
+                args, len(tensors), self.constants, self.options, kernel.debug, tensor_signatures=signatures
+            )
+        return self.launcher.launch(self.grid, args, self.constants, self.options, specialization_key=key)
 
 
 @lru_cache(maxsize=1)

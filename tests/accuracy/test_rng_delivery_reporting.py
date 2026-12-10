@@ -223,5 +223,58 @@ def test_api_parser_retains_lambda_rows_and_uses_arithmetic_target(tmp_path, pla
     assert item["meets_target"] is True
     assert "geometric" not in json.dumps(item)
     legacy = parse_performance_data("xorwow_poisson", path)["data"]["int32"]
+    assert legacy["speedup"] == 1.125
     assert math.isclose(legacy["geometric_mean"], math.sqrt(0.5))
     assert legacy["meets_target"] is False
+
+
+def test_iluvatar_write_results_uses_arithmetic_markdown_and_full_summary(tmp_path, monkeypatch):
+    from benchmark.rng_delivery import reporting
+
+    monkeypatch.setattr(
+        reporting,
+        "collect_environment",
+        lambda manifest: {"flagrand": {"vendor": "iluvatar", "version": "0.1.0", "device": "cuda"}},
+    )
+    manifest = {
+        "platform": "iluvatar",
+        "acceptance_baseline": "per_operator",
+        "acceptance_baselines": {"xorwow_uniform_f32": "corex_sdk_corrected_uniform"},
+        "profile": "smoke",
+        "distributions": ["xorwow_uniform_f32"],
+        "shape_map": {"xorwow_uniform_f32": [1024, 65536]},
+        "lambda_map": {"xorwow_uniform_f32": [None]},
+    }
+    records = [
+        {
+            "backend": "flagrand_public",
+            "generator": "xorwow",
+            "distribution": "xorwow_uniform_f32",
+            "dtype": "float32",
+            "n": n,
+            "lambda": None,
+            "status": "pass",
+            "total_ms_median": 0.5,
+            "speedup_vs_corex_sdk_corrected_uniform": 2.0,
+        }
+        for n in (1024, 65536)
+    ] + [
+        {
+            "backend": "corex_sdk_corrected_uniform",
+            "generator": "xorwow",
+            "distribution": "xorwow_uniform_f32",
+            "dtype": "float32",
+            "n": n,
+            "lambda": None,
+            "status": "pass",
+            "total_ms_median": 1.0,
+        }
+        for n in (1024, 65536)
+    ]
+    reporting.write_results(tmp_path, manifest, records)
+    md = (tmp_path / "summary.md").read_text(encoding="utf-8")
+    assert "| API | dtype | Points | Arithmetic mean | Status |" in md
+    assert "Geometric mean" not in md
+    summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
+    xorwow_perf = summary["result"]["XORWOW"]["performance"]
+    assert xorwow_perf["api_arithmetic_means"]["xorwow_uniform_f32"] == 2.0

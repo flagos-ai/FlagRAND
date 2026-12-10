@@ -16,6 +16,11 @@ def toolkit_version(root):
         match = re.search(r"\((\d+\.\d+\.\d+(?:\.\d+)?)(?=[ )])", version)
         if match:
             return match.group(1)
+    if root.exists():
+        resolved_name = root.resolve().name
+        match = re.search(r"(\d+\.\d+\.\d+(?:\.\d+)?)", resolved_name)
+        if match:
+            return match.group(1)
     return None
 
 
@@ -28,13 +33,26 @@ def image_paths(sdk_version):
     if not match:
         return None
     wheel_sdk = match.group(1)
-    if sdk_version and wheel_sdk != sdk_version and not wheel_sdk.startswith(f"{sdk_version}."):
+    if (
+        sdk_version
+        and wheel_sdk != sdk_version
+        and not wheel_sdk.startswith(f"{sdk_version}.")
+        and not sdk_version.startswith(f"{wheel_sdk}.")
+    ):
         print(f"Image Torch uses CoreX {wheel_sdk}; active toolkit is {sdk_version}", file=sys.stderr)
         return None
     try:
         import torch
         import triton
     except ImportError:
+        return None
+    require_triton36 = os.environ.get("FLAGRAND_REQUIRE_TRITON36", "1") == "1"
+    triton_mm = tuple(int(part) for part in re.findall(r"\d+", triton.__version__)[:2])
+    if require_triton36 and triton_mm < (3, 6):
+        print(
+            f"Image Triton is {triton.__version__}; FLAGRAND_REQUIRE_TRITON36 requires >= 3.6",
+            file=sys.stderr,
+        )
         return None
     if Path(torch_dist.locate_file("torch/__init__.py")).resolve() != Path(torch.__file__).resolve():
         return None
@@ -88,11 +106,12 @@ if __name__ == "__main__":
     else:
         if version is None and not root.exists():
             version = "4.4.0"
-        if version not in ("4.4.0", "4.5.0.20260804"):
+        normalized = "4.5.0.20260804" if (version and version.startswith("4.5.0")) else version
+        if normalized not in ("4.4.0", "4.5.0.20260804", "5.0.1"):
             raise SystemExit(
                 f"No preset wheels for CoreX {version or root}. Set FLAGRAND_SYSTEM_PYTHON to its image Python."
             )
         if target.is_symlink():
             target.unlink()
-        print(f"Installing the published CoreX {version} wheels with Python 3.12", file=sys.stderr)
-        print(version)
+        print(f"Installing the published CoreX {normalized} wheels with Python 3.12", file=sys.stderr)
+        print(normalized)

@@ -44,6 +44,7 @@ def main(argv=None):
     run_directory.mkdir(parents=True)
     mtgp32_build = None
     corex_build = None
+    corex_probe = None
     if args.platform == "thead" and any(split_operator(op)[0] == "mtgp32" for op in operators):
         from benchmark.ppu_matrix.build import baseline_build_record, prepare_mtgp32_baseline
 
@@ -51,7 +52,9 @@ def main(argv=None):
         mtgp32_build = baseline_build_record()
     if args.platform == "iluvatar":
         from benchmark.corex_matrix.corrected_build import prepare_operator_references
+        from benchmark.corex_matrix.sdk import ensure_stock_probe
 
+        corex_probe = ensure_stock_probe(operators, run_directory / "native-build/corex-stock-probe.json")
         corex_build = prepare_operator_references(operators, run_directory / "native-build/corex-corrected")
     native_support = json.loads(args.native_support.read_text()) if args.native_support is not None else {}
     if args.platform == "thead" and native_support:
@@ -125,6 +128,8 @@ def main(argv=None):
         manifest["corex_stock"] = corex_stock_metadata()
     if corex_build is not None:
         manifest["native_build"] = {"corex_sdk_corrected": corex_build}
+    if corex_probe is not None:
+        manifest["corex_stock_probe"] = corex_probe
     records = []
     write_results(run_directory, manifest, records)
     for operator in operators:

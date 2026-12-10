@@ -230,10 +230,16 @@ class _PPUZeroScratchLaunch:
 def _extract_zero_scratch(launcher: Any) -> tuple[Any, bool, bool] | None:
     vendor = get_vendor_info().vendor_name
     if vendor == "thead":
-        launcher_type = import_module("triton.backends.ppu.driver").HggcLauncher
+        module_name, class_name = "triton.backends.ppu.driver", "HggcLauncher"
     elif vendor == "nvidia":
-        launcher_type = import_module("triton.backends.nvidia.driver").CudaLauncher
+        module_name, class_name = "triton.backends.nvidia.driver", "CudaLauncher"
+    elif vendor == "iluvatar":
+        module_name, class_name = "triton.backends.iluvatar.driver", "CorexLauncher"
     else:
+        return None
+    try:
+        launcher_type = getattr(import_module(module_name), class_name)
+    except (ImportError, AttributeError):
         return None
     if (
         isinstance(launcher, launcher_type)

@@ -636,6 +636,8 @@ class Mrg32k3aGenerator:
             if not kwargs:
                 return _ascend_generate(self, out, 3 if lognormal else 2, mean=mean, stddev=stddev)
             return _ascend_generate(self, out, 3 if lognormal else 2, mean=mean, stddev=stddev, **kwargs)
+        if not kwargs and self._auto_backend not in (None, "ascend", "hygon", "cuda"):
+            return generate_hot(self, out, 3 if lognormal else 2, mean=mean, stddev=stddev)
         return self._generate(out, 3 if lognormal else 2, mean=mean, stddev=stddev, **kwargs)
 
     def _resolve_backend(self, device, backend, cache):

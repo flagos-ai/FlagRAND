@@ -848,9 +848,7 @@ def _phase_worker(
             operator_id = str(operator["id"])
             event_queue.put(("start", gpu_id, phase, operator_id))
             phase_result = phase_runner(gpu_id, operator, config)
-            event_queue.put(
-                ("done", gpu_id, phase, operator_id, phase_result["status"], phase_result["duration"])
-            )
+            event_queue.put(("done", gpu_id, phase, operator_id, phase_result["status"], phase_result["duration"]))
             worker_result[operator_id] = {
                 "device": device_info,
                 phase: phase_result,
@@ -907,8 +905,7 @@ def _run_phase_workers(
     for operator in operators:
         work_queue.put(operator)
     workers = [
-        Process(target=_phase_worker, args=(gpu_id, phase, work_queue, event_queue, config))
-        for gpu_id in gpu_ids
+        Process(target=_phase_worker, args=(gpu_id, phase, work_queue, event_queue, config)) for gpu_id in gpu_ids
     ]
     for _ in workers:
         work_queue.put(None)
@@ -1005,7 +1002,26 @@ def main(argv: list[str] | None = None) -> int:
 
     if selected_platform == "iluvatar":
         from benchmark.corex_matrix.corrected_build import prepare_operator_references
+        from benchmark.corex_matrix.sdk import PROBE_ENV
 
+        if not os.environ.get(PROBE_ENV):
+            probe_path = config.output_dir / "native-build/corex-stock-probe.json"
+            probe_path.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "benchmark.corex_matrix.sdk",
+                    "--output",
+                    str(probe_path),
+                    "--operators",
+                    ",".join(str(op["id"]) for op in operators),
+                ],
+                cwd=ROOT,
+                env=worker_env(selected_platform, gpu_ids[0]),
+                check=True,
+            )
+            os.environ[PROBE_ENV] = str(probe_path.resolve())
         prepare_operator_references((op["id"] for op in operators), config.output_dir / "native-build/corex-corrected")
 
     if selected_platform == "iluvatar" and any(str(op["id"]).startswith("mtgp32_") for op in operators):

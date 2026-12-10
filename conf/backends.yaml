@@ -32,17 +32,26 @@ backends:
       - numpy<2
 
   iluvatar:
-    # Both published vendor wheel pairs are cp312; prepared images use their own Python.
+    # Preset CoreX wheels target cp312 with FlagTree / Triton 3.6; prepared images reuse their own Python.
     python: "3.12"
     triton:
-      - triton==3.1.0+corex.4.4.0
+      - flagtree==0.6.1+iluvatar3.6
     deps:
       - torch==2.7.1+corex.4.4.0
       - numpy<2
     sdk_wheels:
-      "4.5.0.20260804":
-        triton: ["triton==3.2.0+corex.4.5.0.20260804"]
+      "4.4.0":
+        triton: ["flagtree==0.6.1+iluvatar3.6"]
+        deps: ["torch==2.7.1+corex.4.4.0", "numpy<2"]
+      "4.5.0":
+        triton: ["flagtree==0.7.0+iluvatar3.6"]
         deps: ["torch==2.10.0+corex.4.5.0.20260804", "numpy<2"]
+      "4.5.0.20260804":
+        triton: ["flagtree==0.7.0+iluvatar3.6"]
+        deps: ["torch==2.10.0+corex.4.5.0.20260804", "numpy<2"]
+      "5.0.1":
+        triton: ["flagtree==0.7.1a1+iluvatar3.6"]
+        deps: ["torch==2.13.0+corex.5.0.1", "numpy<2"]
 
   thead:
     python: "3.12"

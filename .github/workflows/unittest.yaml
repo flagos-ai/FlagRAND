@@ -86,6 +86,7 @@ jobs:
       runner_label: ${{ matrix.runner_label }}
       gpu_check_script: ${{ matrix.gpu_check }}
       profile: ${{ inputs.profile || 'smoke' }}
+      stages: ${{ inputs.profile == 'acceptance' && 'all' || 'stable' }}
 
   iluvatar-cpp-wrapper:
     if: github.event_name == 'workflow_dispatch' && inputs.backend == 'iluvatar'

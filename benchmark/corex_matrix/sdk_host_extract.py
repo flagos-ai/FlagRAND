@@ -20,7 +20,73 @@ def block(text, match):
     raise ValueError("Unclosed SDK block")
 
 
+def _extract_ix_host(include, output):
+    ix_mrg_path = include / "IX/alea/internal/mrg32k3a.h"
+    header_paths = [
+        p for p in (include / "curand_kernel.h", include / "IX/curand_kernel.h", ix_mrg_path) if p.is_file()
+    ]
+    source = """#include <cstdint>
+#ifndef __host__
+#define __host__
+#endif
+#ifndef __device__
+#define __device__
+#endif
+#ifndef __forceinline__
+#define __forceinline__ inline
+#endif
+#ifndef QUALIFIERS
+#define QUALIFIERS static inline
+#endif
+#include "IX/alea/internal/mrg32k3a.h"
+
+extern "C" int probe_host_init(uint64_t seed, unsigned n, uint32_t *out) {
+    constexpr uint32_t m1 = 4294967087u;
+    constexpr uint32_t m2 = 4294944443u;
+    for (unsigned i = 0; i < n; ++i) {
+        ixrandStateMRG32k3a_t state{};
+        ixrand_init(seed, i, 0, &state);
+        for (unsigned j = 0; j < 3; ++j) {
+            state.s1[j] %= m1;
+            state.s2[j] %= m2;
+        }
+        if ((state.s1[0] | state.s1[1] | state.s1[2]) == 0u) {
+            state.s1[0] = 1u;
+        }
+        if ((state.s2[0] | state.s2[1] | state.s2[2]) == 0u) {
+            state.s2[0] = 1u;
+        }
+        for (unsigned j = 0; j < 3; ++j) {
+            out[i * 6 + j] = state.s1[j];
+            out[i * 6 + 3 + j] = state.s2[j];
+        }
+    }
+    return 0;
+}
+"""
+    target = output / "sdk_mrg_host_init.cpp"
+    target.write_text(source)
+    (output / "sdk-host-matrices.json").write_text(json.dumps({"ix_headers": True}) + "\n")
+    observation = {
+        "sdk_blocks": [
+            {
+                "label": "IX MRG host init",
+                "source": str(ix_mrg_path),
+                "verbatim_sha256": digest(ix_mrg_path.read_bytes()),
+                "bytes": ix_mrg_path.stat().st_size,
+            }
+        ],
+        "qualifiers": "IX host init via QUALIFIERS=static inline with m1/m2 reduction",
+        "generated_source_sha256": digest(target.read_bytes()),
+        "sdk_headers": [{"path": str(p), "sha256": digest(p.read_bytes())} for p in header_paths],
+    }
+    (output / "host-extraction.json").write_text(json.dumps(observation, indent=2) + "\n")
+    return target
+
+
 def extract_host(include, output):
+    if (include / "IX/alea/internal/mrg32k3a.h").is_file():
+        return _extract_ix_host(include, output)
     kernel_path = include / "curand_kernel.h"
     table_path = include / "curand_mrg32k3a.h"
     kernel, tables = kernel_path.read_text(), table_path.read_text()

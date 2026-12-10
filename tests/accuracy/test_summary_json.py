@@ -220,6 +220,33 @@ def test_delivery_aggregation_keeps_dtype_without_native_baseline() -> None:
     }
 
 
+def test_iluvatar_summary_embeds_all_nine_delivery_groups_without_fp64() -> None:
+    from benchmark.rng_delivery.config import COREX_OPERATORS
+
+    api_results = {
+        op: _api_result("int32" if (op.endswith(("raw32", "poisson"))) else "fp32", "Passed")
+        for op in ("raw32", "uniform_f32", "normal_f32", "lognormal_f32", *COREX_OPERATORS)
+    }
+    summary_result = aggregate_delivery_results(api_results, platform="iluvatar")
+    assert list(summary_result) == [
+        "PHILOX4_32_10",
+        "RAW_BITS",
+        "UNIFORM",
+        "NORMAL",
+        "LOGNORMAL",
+        "XORWOW",
+        "MRG32K3A",
+        "MTGP32",
+        "POISSON",
+    ]
+    for family in ("XORWOW", "MRG32K3A", "MTGP32", "POISSON"):
+        perf = summary_result[family]["performance"]
+        assert perf["complete_api_family"] is True
+        assert perf["meets_target"] is True
+        assert perf["arithmetic_mean"] == 2.0
+        assert not any(api.endswith("_f64") for api in perf["expected_apis"])
+
+
 def _record(backend: str, distribution: str, dtype: str, n: int, total_ms: float) -> dict[str, object]:
     return {
         "backend": backend,

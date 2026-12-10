@@ -5,11 +5,15 @@ from functools import lru_cache
 
 import triton
 import triton.language as tl
-from triton.runtime.jit import mangle_type
 
-from flagrand.fused.poisson import LEGACY_COREX_POISSON
+try:
+    from triton.runtime.jit import mangle_type
+except ImportError:
+    mangle_type = None
+
 from flagrand.rng.mrg32k3a import _mrg32k3a_step, _mrg32k3a_step_u32
 from flagrand.runtime.compiled_launcher import CachedKernelLauncher
+from flagrand.runtime.specialization import launch_specialization_key
 
 
 @triton.jit
@@ -121,15 +125,21 @@ class _PreparedPairLaunch:
     def launch(self, state, out, threshold, aliases, cursor):
         tensors = (state, out, threshold, aliases)
         args = tensors + (self.n, cursor)
-        signature = (
-            out.device,
-            tuple((tensor.dtype, tensor.data_ptr()) for tensor in tensors),
-            mangle_type(cursor),
-            self.launcher._kernel.debug,
-        )
-        return self.launcher.launch(
-            self.grid, args, self.constants, self.options, specialization_key=(self.context, signature)
-        )
+        kernel = self.launcher._kernel
+        if not hasattr(kernel, "device_caches") and mangle_type is not None:
+            signature = (
+                out.device,
+                tuple((tensor.dtype, tensor.data_ptr()) for tensor in tensors),
+                mangle_type(cursor),
+                kernel.debug,
+            )
+            key = (self.context, signature)
+        else:
+            signatures = tuple((tensor.dtype, tensor.data_ptr() % 16 == 0) for tensor in tensors)
+            key = launch_specialization_key(
+                args, len(tensors), self.constants, self.options, kernel.debug, tensor_signatures=signatures
+            )
+        return self.launcher.launch(self.grid, args, self.constants, self.options, specialization_key=key)
 
 
 @lru_cache(maxsize=128)
@@ -152,10 +162,6 @@ def launch_mrg_poisson(engine, out, threshold, aliases, first, size, block_size,
     state = engine.ensure_state(out.device)
     n = out.numel()
     cursor = engine._cursor
-    if not LEGACY_COREX_POISSON:
-        grid = (triton.cdiv(min(n, engine.nstreams // 2), block_size),)
-        args = (state, out, threshold, aliases, n, cursor, engine.nstreams, first, size, block_size, True)
-        return mrg_poisson_pair[grid](*args, num_warps=num_warps)
     plan = _prepared(out.device, n, engine.nstreams, first, size, block_size, num_warps)
     compiled = plan.launch(state, out, threshold, aliases, cursor)
     if capture is not None:

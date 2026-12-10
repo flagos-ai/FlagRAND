@@ -19,7 +19,9 @@
 `src/flagrand/runtime/backend/_hygon/ops.py`，hipRAND 对照位于 `benchmark/hygon_matrix/`；
 运行时通过 `SpecOpRegistrar` 注册海光覆盖。
 
-## 1. 天数智芯 BI-V150 / CoreX 4.4
+## 1. 天数智芯 BI-V150（CoreX 4.4 / 4.5+ / 5.0.1 + FlagTree 3.6）
+
+BI-V150 当前交付范围为 20 个非 FP64 API（覆盖全部 9 个交付组），要求运行时为 FlagTree / Triton 3.6+，并依据运行时原生库探针结果自动在 `corex_curand` 与修正参考之间切换。
 
 ### 1.1 获取源码
 
