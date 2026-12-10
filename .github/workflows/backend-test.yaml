@@ -69,7 +69,21 @@ jobs:
       - name: Restore FlagRAND source
         shell: bash
         run: |
-          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          if ! find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null; then
+            echo "Workspace cleanup hit permissions; attempting container cleanup..."
+            for dcmd in "docker" "sudo -n docker"; do
+              if $dcmd info >/dev/null 2>&1; then
+                img="$($dcmd images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -v '<none>' | grep -E 'flagos-runtime|ubuntu|alpine|debian|corex' | head -n 1 || true)"
+                if [[ -z "$img" ]]; then
+                  img="$($dcmd images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -v '<none>' | head -n 1 || true)"
+                fi
+                img="${img:-ubuntu:22.04}"
+                $dcmd run --rm --entrypoint sh -v "$GITHUB_WORKSPACE:/cleanup_ws" "$img" -c \
+                  'find /cleanup_ws -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +' && break || true
+              fi
+            done
+            find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          fi
           tar -xzf "$RUNNER_TEMP/flagrand-source-${{ inputs.backend }}/flagrand-source.tar.gz" \
             -C "$GITHUB_WORKSPACE"
 

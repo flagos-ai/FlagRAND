@@ -24,7 +24,15 @@ run_in_runtime() {
         cpp)
             ENABLE_CPP=1 ./setup.sh iluvatar
             source scripts/ci/backend_env.sh iluvatar
-            bash tools/gpu_check_iluvatar.sh
+            GPU_OUTPUT="$(bash tools/gpu_check_iluvatar.sh)"
+            echo "$GPU_OUTPUT"
+            AVAILABLE_GPUS="$(echo "$GPU_OUTPUT" | sed -n 's/^Available GPUs: //p')"
+            if [[ -n "$AVAILABLE_GPUS" ]]; then
+                FIRST_DEVICE="${AVAILABLE_GPUS%%,*}"
+                export ILUVATAR_VISIBLE_DEVICES="$FIRST_DEVICE"
+                export CUDA_VISIBLE_DEVICES="$FIRST_DEVICE"
+                echo "Selected BI-V150 GPU $FIRST_DEVICE for C++ wrapper tests"
+            fi
             .venv/bin/python cpp/tests/test_wrapper.py
             ;;
         *)
@@ -64,20 +72,23 @@ detect_corex_version() {
     echo "5.0.1"
 }
 
-select_container_image() {
+candidate_container_images() {
     if [[ -n "${FLAGRAND_ILUVATAR_IMAGE:-}" ]]; then
         echo "$FLAGRAND_ILUVATAR_IMAGE"
         return 0
     fi
     local version="$1"
     case "$version" in
-        5.0.1*)
+        5.0.*)
             echo "harbor.baai.ac.cn/flagos-runtime/flagos-runtime-iluvatar-corex5.0.1:2.3.0"
+            echo "harbor.baai.ac.cn/flagos-runtime/flagos-runtime-iluvatar-corex4.5.0:2.3.0"
+            echo "harbor.baai.ac.cn/flagos-runtime/flagos-runtime-iluvatar-corex4.4.0:2.3.0"
             ;;
         4.5.0*)
             echo "harbor.baai.ac.cn/flagos-runtime/flagos-runtime-iluvatar-corex4.5.0:2.3.0"
+            echo "harbor.baai.ac.cn/flagos-runtime/flagos-runtime-iluvatar-corex4.4.0:2.3.0"
             ;;
-        4.4.0*)
+        4.4.0*|4.3.*)
             echo "harbor.baai.ac.cn/flagos-runtime/flagos-runtime-iluvatar-corex4.4.0:2.3.0"
             ;;
         *)
@@ -85,6 +96,16 @@ select_container_image() {
             return 2
             ;;
     esac
+}
+
+probe_container_image() {
+    local candidate="$1"
+    "${DOCKER_CMD[@]}" run --rm --privileged --ipc=host --network=host \
+        -v /dev:/dev \
+        -v /lib/modules:/lib/modules \
+        "${PROXY_ARGS[@]}" \
+        "$candidate" \
+        /flagos/bin/python3 -c 'import torch; assert torch.cuda.is_available(); print(torch.cuda.get_device_name(0))'
 }
 
 if has_complete_corex_runtime; then
@@ -97,8 +118,6 @@ ls -ld /usr/local/corex* 2>/dev/null || true
 ixsmi 2>/dev/null | head -n 12 || true
 
 COREX_VER="$(detect_corex_version)"
-IMAGE="$(select_container_image "$COREX_VER")"
-echo "Dispatching Iluvatar CI mode=$MODE in container $IMAGE (host CoreX=$COREX_VER)"
 
 if docker info >/dev/null 2>&1; then
     DOCKER_CMD=(docker)
@@ -119,6 +138,27 @@ for var in http_proxy https_proxy no_proxy all_proxy HTTP_PROXY HTTPS_PROXY NO_P
     fi
 done
 
+IMAGE=""
+while IFS= read -r candidate; do
+    [[ -n "$candidate" ]] || continue
+    echo "Probing CoreX runtime container $candidate (host CoreX=$COREX_VER)..."
+    if probe_output="$(probe_container_image "$candidate" 2>&1)"; then
+        echo "Container probe succeeded for $candidate: $(echo "$probe_output" | tail -n 1)"
+        IMAGE="$candidate"
+        break
+    else
+        echo "Container probe failed for $candidate:" >&2
+        echo "$probe_output" | tail -n 12 >&2
+    fi
+done < <(candidate_container_images "$COREX_VER")
+
+if [[ -z "$IMAGE" ]]; then
+    echo "No compatible CoreX runtime container found on $(hostname) for host CoreX=$COREX_VER." >&2
+    exit 1
+fi
+
+echo "Dispatching Iluvatar CI mode=$MODE in container $IMAGE (host CoreX=$COREX_VER)"
+
 "${DOCKER_CMD[@]}" run --rm --privileged --ipc=host --shm-size=64g --network=host \
     -v /dev:/dev \
     -v /lib/modules:/lib/modules \
@@ -127,6 +167,7 @@ done
     "${PROXY_ARGS[@]}" \
     -e HOST_UID="$HOST_UID" \
     -e HOST_GID="$HOST_GID" \
+    -e UV_LINK_MODE=copy \
     -e MODE="$MODE" \
     -e FLAGRAND_PERF_PROFILE="${FLAGRAND_PERF_PROFILE:-smoke}" \
     -e FLAGRAND_TEST_OP="${FLAGRAND_TEST_OP:-}" \
@@ -139,9 +180,7 @@ done
     bash -lc '
         set -euo pipefail
         cleanup() {
-            chown -R "$HOST_UID:$HOST_GID" \
-                /workspace/.venv /workspace/ci_logs /workspace/corex_results \
-                /workspace/cpp /workspace/build 2>/dev/null || true
+            chown -R "$HOST_UID:$HOST_GID" /workspace 2>/dev/null || true
         }
         trap cleanup EXIT
         git config --global --add safe.directory /workspace 2>/dev/null || true
