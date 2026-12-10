@@ -9,7 +9,17 @@ from flagrand import c_operators, curand
 
 def _assert_equal(actual: torch.Tensor, expected: torch.Tensor) -> None:
     assert actual.dtype == expected.dtype
-    assert actual.cpu().tolist() == expected.cpu().tolist()
+    actual_list = actual.cpu().tolist()
+    expected_list = expected.cpu().tolist()
+    if actual_list != expected_list:
+        for idx, (lhs, rhs) in enumerate(zip(actual_list, expected_list)):
+            if lhs != rhs:
+                raise AssertionError(
+                    f"Mismatch starting at index {idx} (len={len(actual_list)}): "
+                    f"actual[{idx}:{idx + 4}]={actual_list[idx : idx + 4]}, "
+                    f"expected[{idx}:{idx + 4}]={expected_list[idx : idx + 4]}"
+                )
+        raise AssertionError(f"Length mismatch: actual={len(actual_list)}, expected={len(expected_list)}")
 
 
 def _compare_raw() -> None:
