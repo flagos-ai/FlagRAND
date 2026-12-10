@@ -78,24 +78,38 @@ candidate_container_images() {
         return 0
     fi
     local version="$1"
-    case "$version" in
-        5.0.*)
-            echo "harbor.baai.ac.cn/flagos-runtime/flagos-runtime-iluvatar-corex5.0.1:2.3.0"
-            echo "harbor.baai.ac.cn/flagos-runtime/flagos-runtime-iluvatar-corex4.5.0:2.3.0"
-            echo "harbor.baai.ac.cn/flagos-runtime/flagos-runtime-iluvatar-corex4.4.0:2.3.0"
-            ;;
-        4.5.0*)
-            echo "harbor.baai.ac.cn/flagos-runtime/flagos-runtime-iluvatar-corex4.5.0:2.3.0"
-            echo "harbor.baai.ac.cn/flagos-runtime/flagos-runtime-iluvatar-corex4.4.0:2.3.0"
-            ;;
-        4.4.0*|4.3.*)
-            echo "harbor.baai.ac.cn/flagos-runtime/flagos-runtime-iluvatar-corex4.4.0:2.3.0"
-            ;;
-        *)
-            echo "Unsupported host CoreX version for container dispatch: $version" >&2
-            return 2
-            ;;
-    esac
+    local local_images
+    local_images="$("${DOCKER_CMD[@]}" images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -E 'flagos-runtime-iluvatar' | grep -v '<none>' || true)"
+    {
+        case "$version" in
+            5.0.*)
+                echo "harbor.baai.ac.cn/flagos-runtime/flagos-runtime-iluvatar-corex5.0.1:2.3.0"
+                if [[ -n "$local_images" ]]; then
+                    printf '%s\n' "$local_images"
+                fi
+                echo "harbor.baai.ac.cn/flagos-runtime/flagos-runtime-iluvatar-corex4.5.0:2.3.0"
+                echo "harbor.baai.ac.cn/flagos-runtime/flagos-runtime-iluvatar-corex4.4.0:2.3.0"
+                ;;
+            4.5.0*)
+                echo "harbor.baai.ac.cn/flagos-runtime/flagos-runtime-iluvatar-corex4.5.0:2.3.0"
+                if [[ -n "$local_images" ]]; then
+                    printf '%s\n' "$local_images"
+                fi
+                echo "harbor.baai.ac.cn/flagos-runtime/flagos-runtime-iluvatar-corex5.0.1:2.3.0"
+                echo "harbor.baai.ac.cn/flagos-runtime/flagos-runtime-iluvatar-corex4.4.0:2.3.0"
+                ;;
+            4.4.0*|4.3.*)
+                echo "harbor.baai.ac.cn/flagos-runtime/flagos-runtime-iluvatar-corex4.4.0:2.3.0"
+                if [[ -n "$local_images" ]]; then
+                    printf '%s\n' "$local_images"
+                fi
+                ;;
+            *)
+                echo "Unsupported host CoreX version for container dispatch: $version" >&2
+                return 2
+                ;;
+        esac
+    } | awk '!seen[$0]++'
 }
 
 probe_container_image() {
@@ -127,6 +141,9 @@ else
     echo "Neither docker nor passwordless sudo docker is available on $(hostname)." >&2
     exit 1
 fi
+
+echo "Local CoreX/FlagOS images on $(hostname):"
+"${DOCKER_CMD[@]}" images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -iE 'iluvatar|corex|flagos' | head -n 20 || true
 
 HOST_UID="$(id -u)"
 HOST_GID="$(id -g)"
