@@ -40,6 +40,8 @@ ARITHMETIC_TARGET_PLATFORMS = {
     "huawei_ascend_910c",
     "hygon",
     "hygon_dtk_hip",
+    "iluvatar",
+    "iluvatar_bi_v150_corex",
     "nvidia",
     "nvidia_h20_cuda",
 }
@@ -145,7 +147,7 @@ def _aggregate_families(
     result = {}
     groups = {engine.upper(): tuple(f"{engine}_{api}" for api in APIS + ("poisson",)) for engine in ENGINES}
     groups["POISSON"] = tuple(f"{engine}_poisson" for engine in POISSON_ENGINES)
-    if platform == "iluvatar":
+    if platform in {"iluvatar", "iluvatar_bi_v150_corex"}:
         groups = {name: tuple(op for op in operators if op in COREX_OPERATORS) for name, operators in groups.items()}
     for name, operators in groups.items():
         selected = [(op, api_results[op]) for op in operators if op in api_results]

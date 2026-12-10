@@ -3,6 +3,11 @@ import triton.language as tl
 
 
 @triton.jit
+def _counter_at(base, index):
+    return tl.cast(base, tl.uint64) + tl.cast(index, tl.uint64)
+
+
+@triton.jit
 def _philox_generate(seed, counter):
     c0 = tl.zeros_like(counter).to(tl.uint32)
     c1 = tl.zeros_like(counter).to(tl.uint32)
@@ -22,13 +27,13 @@ def _logical_words(seed, counter):
 def _raw_window4(seed, counter, SHIFT: tl.constexpr):
     a0, a1, a2, a3 = _philox_generate(seed, counter)
     if SHIFT == 0:
-        return a0, a2, a1, a3
+        return a0, a1, a2, a3
     b0, b1, b2, b3 = _philox_generate(seed, counter + 1)
     if SHIFT == 1:
-        return a2, a1, a3, b0
+        return a1, a2, a3, b0
     if SHIFT == 2:
-        return a1, a3, b0, b2
-    return a3, b0, b2, b1
+        return a2, a3, b0, b1
+    return a3, b0, b1, b2
 
 
 @triton.jit
@@ -108,19 +113,19 @@ def _box_muller_f32(raw0, raw1):
     return radius * tl.cos(angle), radius * tl.sin(angle)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["seed", "base_counter", "n_counters"])
 def raw_aligned_kernel(out, seed, base_counter, n_counters, BLOCK: tl.constexpr):
     counter_offset = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     mask = counter_offset < n_counters
-    r0, r1, r2, r3 = _philox_generate(seed, base_counter + counter_offset)
-    r01 = tl.join(r0, r1)
-    r23 = tl.join(r2, r3)
-    tile = tl.reshape(tl.join(r01, r23), (BLOCK, 4))
+    r0, r1, r2, r3 = _philox_generate(seed, _counter_at(base_counter, counter_offset))
+    r02 = tl.join(r0, r2)
+    r13 = tl.join(r1, r3)
+    tile = tl.reshape(tl.join(r02, r13), (BLOCK, 4))
     base = (counter_offset * 4)[:, None] + tl.arange(0, 4)[None, :]
     tl.store(out + base, tile.to(tl.int32, bitcast=True), mask=mask[:, None])
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["seed", "base_counter", "n", "n_groups"])
 def raw_generic_kernel(
     out,
     seed,
@@ -132,7 +137,7 @@ def raw_generic_kernel(
 ):
     group = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     mask = group < n_groups
-    w0, w1, w2, w3 = _raw_window4(seed, base_counter + group, SHIFT)
+    w0, w1, w2, w3 = _raw_window4(seed, _counter_at(base_counter, group), SHIFT)
     base = group * 4
     tl.store(out + base + 0, w0.to(tl.int32, bitcast=True), mask=mask & (base + 0 < n))
     tl.store(out + base + 1, w1.to(tl.int32, bitcast=True), mask=mask & (base + 1 < n))
@@ -140,11 +145,11 @@ def raw_generic_kernel(
     tl.store(out + base + 3, w3.to(tl.int32, bitcast=True), mask=mask & (base + 3 < n))
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["seed", "base_counter", "n_counters"])
 def uniform_f32_aligned_kernel(out, seed, base_counter, n_counters, BLOCK: tl.constexpr):
     counter_offset = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     mask = counter_offset < n_counters
-    w0, w1, w2, w3 = _logical_words(seed, base_counter + counter_offset)
+    w0, w1, w2, w3 = _logical_words(seed, _counter_at(base_counter, counter_offset))
     base = counter_offset * 4
     tl.store(out + base + 0, _uniform_f32(w0), mask=mask)
     tl.store(out + base + 1, _uniform_f32(w1), mask=mask)
@@ -152,11 +157,11 @@ def uniform_f32_aligned_kernel(out, seed, base_counter, n_counters, BLOCK: tl.co
     tl.store(out + base + 3, _uniform_f32(w3), mask=mask)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["seed", "offset", "n"])
 def uniform_f32_generic_kernel(out, seed, offset, n, BLOCK: tl.constexpr):
     index = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     mask = index < n
-    word_index = offset + index
+    word_index = _counter_at(offset, index)
     counter = word_index >> 2
     lane = word_index & 3
     w0, w1, w2, w3 = _logical_words(seed, counter)
@@ -164,17 +169,17 @@ def uniform_f32_generic_kernel(out, seed, offset, n, BLOCK: tl.constexpr):
     tl.store(out + index, _uniform_f32(raw), mask=mask)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["seed", "base_counter", "n_counters"])
 def uniform_f64_aligned_kernel(out, seed, base_counter, n_counters, BLOCK: tl.constexpr):
     counter_offset = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     mask = counter_offset < n_counters
-    w0, w1, w2, w3 = _logical_words(seed, base_counter + counter_offset)
+    w0, w1, w2, w3 = _logical_words(seed, _counter_at(base_counter, counter_offset))
     base = counter_offset * 2
     tl.store(out + base + 0, _uniform_f64(w0, w1), mask=mask)
     tl.store(out + base + 1, _uniform_f64(w2, w3), mask=mask)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["seed", "base_counter", "n", "n_groups"])
 def uniform_f64_generic_kernel(
     out,
     seed,
@@ -186,13 +191,13 @@ def uniform_f64_generic_kernel(
 ):
     group = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     mask = group < n_groups
-    w0, w1, w2, w3 = _logical_window4(seed, base_counter + group, SHIFT)
+    w0, w1, w2, w3 = _logical_window4(seed, _counter_at(base_counter, group), SHIFT)
     base = group * 2
     tl.store(out + base + 0, _uniform_f64(w0, w1), mask=mask & (base + 0 < n))
     tl.store(out + base + 1, _uniform_f64(w2, w3), mask=mask & (base + 1 < n))
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["seed", "base_counter", "n_counters"])
 def normal_f32_aligned_kernel(
     out,
     seed,
@@ -205,7 +210,7 @@ def normal_f32_aligned_kernel(
 ):
     counter_offset = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     mask = counter_offset < n_counters
-    w0, w1, w2, w3 = _logical_words(seed, base_counter + counter_offset)
+    w0, w1, w2, w3 = _logical_words(seed, _counter_at(base_counter, counter_offset))
     z0, z1 = _box_muller_f32(w0, w1)
     z2, z3 = _box_muller_f32(w2, w3)
     y0 = mean + stddev * z0
@@ -224,7 +229,7 @@ def normal_f32_aligned_kernel(
     tl.store(out + base + 3, y3, mask=mask)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["seed", "offset", "n_pairs"])
 def normal_f32_pair_kernel(
     out,
     seed,
@@ -237,7 +242,7 @@ def normal_f32_pair_kernel(
 ):
     pair = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     mask = pair < n_pairs
-    word_index = offset + pair * 2
+    word_index = _counter_at(offset, pair * 2)
     counter = word_index >> 2
     lane = word_index & 3
     w0, w1, w2, w3 = _logical_words(seed, counter)
@@ -254,7 +259,7 @@ def normal_f32_pair_kernel(
     tl.store(out + base + 1, y1, mask=mask)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["n_pairs"])
 def normal_f32_from_raw_kernel(
     out,
     raw,

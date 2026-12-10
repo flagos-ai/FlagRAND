@@ -1,6 +1,7 @@
 """Host API for the independent Triton kernels. No native RNG fallback."""
 
 import math
+import os
 import struct
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -9,12 +10,19 @@ from importlib import import_module
 import torch
 import triton
 import triton.language as tl
+
+try:
+    from triton import knobs
+except ImportError:
+    knobs = None
 from triton.runtime.driver import driver
 
-from ...runtime.compiled_launcher import CachedKernelLauncher
+from ...runtime.compiled_launcher import CachedKernelLauncher, _extract_zero_scratch
 from ...runtime.specialization import launch_specialization_key
 from .kernels import build_generate_kernel
 from .reference import seed_words, signed_rows
+
+_ENV_PORTABLE_KEY = b"FLAGRAND_FORCE_PORTABLE"
 
 
 @lru_cache(maxsize=8)
@@ -294,27 +302,135 @@ class _PreparedStandardLaunch:
     _signature: object = None
     _key: object = None
     _context_key: object = field(default_factory=object, repr=False)
+    _tail: tuple = field(default=(), init=False, repr=False)
+    _kernel: object = field(default=None, init=False, repr=False)
+    _grid3: tuple = field(default=(), init=False, repr=False)
+    _corex_slots: list = field(default_factory=lambda: [None] * 9, init=False, repr=False)
+
+    def __post_init__(self):
+        self._tail = self.scalars + self.constants
+        self._kernel = self.launcher._kernel
+        grid = self.grid
+        self._grid3 = (grid[0], grid[1] if len(grid) > 1 else 1, grid[2] if len(grid) > 2 else 1)
 
     def launch(self, state, out):
-        arguments = (state, out) + self.scalars
         if self.backend == "iluvatar":
-            # This plan fixes every scalar and compiler option. Exact pointers
-            # retain the binder's result without assuming its alignment rules.
+            s_ptr = state.data_ptr()
+            o_ptr = out.data_ptr()
+            slot = (0 if s_ptr & 3 else (1 if s_ptr & 15 else 2)) * 3 + (0 if o_ptr & 3 else (1 if o_ptr & 15 else 2))
+            fast = self._corex_slots[slot]
+            kernel = self._kernel
+            if fast is not None:
+                rt_knobs = fast[15]
+                comp_knobs = fast[16]
+                if (
+                    os.environb.get(_ENV_PORTABLE_KEY) == fast[12]
+                    and state.device.index == fast[10]
+                    and state.dtype == fast[13]
+                    and out.dtype == fast[14]
+                    and not kernel.debug
+                    and not kernel.pre_run_hooks
+                    and not rt_knobs.launch_enter_hook.calls
+                    and not rt_knobs.launch_exit_hook.calls
+                    and not comp_knobs.instrumentation_mode
+                    and rt_knobs.add_stages_inspection_hook is None
+                    and kernel.launch_metadata is None
+                ):
+                    fast[1](
+                        fast[2],
+                        fast[3],
+                        fast[4],
+                        fast[11](fast[10]),
+                        fast[5],
+                        fast[6],
+                        fast[7],
+                        None,
+                        None,
+                        fast[8],
+                        fast[9],
+                        None,
+                        None,
+                        state,
+                        out,
+                        *fast[17],
+                    )
+                    generate.last_kernel = fast[0]
+                    return out
+                self._corex_slots[slot] = None
+
+            arguments = (state, out) + self.scalars
+            device_id = driver.active.get_current_device()
             signature = (
-                driver.active.get_current_device(),
+                device_id,
                 state.dtype,
-                state.data_ptr(),
+                (s_ptr & 3) == 0,
+                (s_ptr & 15) == 0,
                 out.dtype,
-                out.data_ptr(),
-                self.launcher._kernel.debug,
+                (o_ptr & 3) == 0,
+                (o_ptr & 15) == 0,
+                kernel.debug,
             )
             if signature != self._signature:
                 self._key = (self._context_key, signature)
                 self._signature = signature
-            generate.last_kernel = self.launcher.launch(
-                self.grid, arguments, self.constants, self.options, specialization_key=self._key
-            )
+            if self.bound_launcher is not None:
+                compiled = self.bound_launcher.launch(
+                    arguments, self.constants, self.options, specialization_key=self._key
+                )
+            else:
+                compiled = self.launcher.launch(
+                    self.grid, arguments, self.constants, self.options, specialization_key=self._key
+                )
+            rt_knobs = getattr(knobs, "runtime", None) if knobs is not None else None
+            comp_knobs = getattr(knobs, "compilation", None) if knobs is not None else None
+            if (
+                compiled is not None
+                and hasattr(kernel, "device_caches")
+                and rt_knobs is not None
+                and comp_knobs is not None
+                and not kernel.debug
+                and not kernel.pre_run_hooks
+                and not rt_knobs.launch_enter_hook.calls
+                and not rt_knobs.launch_exit_hook.calls
+                and not comp_knobs.instrumentation_mode
+                and rt_knobs.add_stages_inspection_hook is None
+                and kernel.launch_metadata is None
+            ):
+                compiled._init_handles()
+                zero = _extract_zero_scratch(compiled.run)
+                if zero is not None:
+                    entry_obj = self.bound_launcher.prepared._entry if self.bound_launcher is not None else None
+                    launch_metadata = (
+                        entry_obj.launch_metadata
+                        if entry_obj is not None
+                        else compiled.launch_metadata(
+                            self._grid3, driver.active.get_current_stream(device_id), *(arguments + self.constants)
+                        )
+                    )
+                    g0, g1, g2 = self._grid3
+                    self._corex_slots[slot] = (
+                        compiled,
+                        zero[0],
+                        g0,
+                        g1,
+                        g2,
+                        compiled.function,
+                        zero[1],
+                        zero[2],
+                        compiled.packed_metadata,
+                        launch_metadata,
+                        device_id,
+                        driver.active.get_current_stream,
+                        os.environb.get(_ENV_PORTABLE_KEY),
+                        state.dtype,
+                        out.dtype,
+                        rt_knobs,
+                        comp_knobs,
+                        self._tail,
+                    )
+            generate.last_kernel = compiled
             return out
+        arguments = (state, out) + self.scalars
         signatures = (
             (state.dtype, state.data_ptr() % 16 == 0),
             (out.dtype, out.data_ptr() % 16 == 0),
@@ -396,7 +512,7 @@ def prepare_standard_launch(
     )
     constants += _optional_constants(options)
     launcher = _standard_launcher(kernel, tuple(options))
-    if backend in ("hygon", "cuda"):
+    if backend in ("hygon", "cuda", "iluvatar"):
         from .._hygon_launch import prepare_hygon
 
         bound_launcher = prepare_hygon(launcher, grid)

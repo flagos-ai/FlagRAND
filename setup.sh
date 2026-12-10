@@ -32,6 +32,9 @@ fi
 ILUVATAR_RUNTIME=""
 if [[ "$BACKEND" == "iluvatar" ]]; then
     source scripts/ci/backend_env.sh "$BACKEND"
+    if [[ -z "${FLAGRAND_SYSTEM_PYTHON:-}" && -x "/flagos/bin/python3" ]]; then
+        export FLAGRAND_SYSTEM_PYTHON="/flagos/bin/python3"
+    fi
     ILUVATAR_RUNTIME=$("${FLAGRAND_SYSTEM_PYTHON:-python3}" scripts/ci/iluvatar_python.py "$PWD/.venv")
     export ILUVATAR_RUNTIME
 fi
@@ -91,12 +94,16 @@ if [[ "$BACKEND" != "iluvatar" ]]; then
     source scripts/ci/backend_env.sh "$BACKEND"
 fi
 
-uv pip install -q \
-    "wheel==0.45.0" \
-    "setuptools>=68,<77" \
-    "PyYAML==6.0.3" \
-    "pytest>=8,<10" \
-    --index "$MIRROR"
+BASE_TOOLS=(
+    "wheel==0.45.0"
+    "setuptools>=68,<77"
+    "PyYAML==6.0.3"
+    "pytest>=8,<10"
+)
+if [[ "$BACKEND" == "iluvatar" ]]; then
+    BASE_TOOLS+=("pip")
+fi
+uv pip install -q "${BASE_TOOLS[@]}" --index "$MIRROR"
 
 PACKAGES=$(python - <<'PY'
 import os
@@ -111,12 +118,21 @@ if runtime != "image":
 PY
 )
 if [[ -n "$PACKAGES" ]]; then
-    # This bootstrap installs the vendor runtime explicitly in the new venv.
-    # The project's uv exclusions apply when installing FlagRAND into an image.
-    uv --no-config pip install -q $PACKAGES \
-        --default-index "$FLAGOS_PYPI" \
-        --index "$MIRROR" \
-        --index-strategy unsafe-best-match
+    if [[ "$BACKEND" == "iluvatar" ]]; then
+        FLAGOS_HOSTED_PYPI="${PYPI_BASE/\{vendor\}/hosted}"
+        python -m pip install -q --retries 5 --timeout 300 \
+            --index-url "$FLAGOS_PYPI" \
+            --extra-index-url "$FLAGOS_HOSTED_PYPI" \
+            --extra-index-url "$MIRROR" \
+            $PACKAGES
+    else
+        # This bootstrap installs the vendor runtime explicitly in the new venv.
+        # The project's uv exclusions apply when installing FlagRAND into an image.
+        uv --no-config pip install -q $PACKAGES \
+            --default-index "$FLAGOS_PYPI" \
+            --index "$MIRROR" \
+            --index-strategy unsafe-best-match
+    fi
 fi
 
 POST_PACKAGES=$(python - <<'PY'

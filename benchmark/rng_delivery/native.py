@@ -28,12 +28,18 @@ def native_provider(platform, engine=None, api=None):
             from benchmark.corex_matrix.corrected import (
                 MRG_BASELINE,
                 POISSON_BASELINE,
+                UNIFORM_BASELINE,
                 CorexCorrectedGenerator,
                 library_path,
                 library_version,
             )
 
-            name = POISSON_BASELINE if api == "poisson" else MRG_BASELINE
+            if api == "poisson":
+                name = POISSON_BASELINE
+            elif engine == "mrg32k3a":
+                name = MRG_BASELINE
+            else:
+                name = UNIFORM_BASELINE
             return name, CorexCorrectedGenerator, library_path, library_version
         from benchmark.corex_matrix.baseline import CorexRngGenerator, corex_curand_library_path, corex_curand_version
 

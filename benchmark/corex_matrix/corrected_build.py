@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from benchmark.corex_matrix.sdk import needs_corrected_reference, sdk_root
+from benchmark.corex_matrix.sdk import has_ixrand_headers, needs_corrected_reference, sdk_root
 from benchmark.corex_matrix.sdk_host_extract import extract_host
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,8 +23,13 @@ def sha256(path):
 
 def build(directory, sdk_root, compiler, arch):
     directory = directory.resolve()
+    sdk_root = Path(sdk_root).resolve()
     directory.mkdir(parents=True, exist_ok=True)
-    host = extract_host(sdk_root / "include", directory)
+    include_dir = sdk_root / "include"
+    ix_headers = has_ixrand_headers(sdk_root)
+    std_flag = "-std=c++20" if ix_headers else "-std=c++17"
+    macro_flags = ["-DFLAGRAND_COREX_IX_HEADERS=1"] if ix_headers else []
+    host = extract_host(include_dir, directory)
     device = SOURCE / "corrected_device.cu"
     library = directory / "libflagrand_corex_corrected.so"
     host_object, device_object = directory / "host.o", directory / "device.o"
@@ -34,13 +39,33 @@ def build(directory, sdk_root, compiler, arch):
         "ivcore",
         f"--cuda-path={sdk_root}",
         f"--offload-arch={arch}",
-        "-std=c++17",
+        std_flag,
+        "-I" + str(include_dir),
+        *macro_flags,
         "-O3",
         "-fPIC",
     ]
+    lib_flags = [f"-L{sdk_root / name}" for name in ("lib64", "lib") if (sdk_root / name).is_dir()]
+    link_libs = ["-lcudart", "-lcurand"] if ix_headers else ["-lcudart"]
     commands = [
         ("compiler-version", [str(compiler), "--version"]),
-        ("host", [str(compiler), "-x", "c++", "-std=c++17", "-O3", "-fPIC", "-c", str(host), "-o", str(host_object)]),
+        (
+            "host",
+            [
+                str(compiler),
+                "-x",
+                "c++",
+                std_flag,
+                "-I" + str(include_dir),
+                *macro_flags,
+                "-O3",
+                "-fPIC",
+                "-c",
+                str(host),
+                "-o",
+                str(host_object),
+            ],
+        ),
         ("device-driver", [*device_options, "-###", "-c", str(device), "-o", str(device_object)]),
         ("device", [*device_options, "-c", str(device), "-o", str(device_object)]),
         (
@@ -50,17 +75,21 @@ def build(directory, sdk_root, compiler, arch):
                 "-shared",
                 str(host_object),
                 str(device_object),
-                f"-L{sdk_root / 'lib64'}",
-                "-lcudart",
+                *lib_flags,
+                *link_libs,
                 "-o",
                 str(library),
             ],
         ),
     ]
+    header_paths = list(sorted(include_dir.glob("curand*.h")))
+    if (include_dir / "IX").is_dir():
+        header_paths.extend(sorted((include_dir / "IX").rglob("*.h")))
     record = {
         "baseline_identity": "CoreX SDK corrected references: integer MRG and SDK raw + CPU Poisson alias",
         "original_sdk_host_generate_called": False,
         "sdk_root": str(sdk_root),
+        "rng_headers": "IX" if ix_headers else "legacy",
         "arch": arch,
         "compiler": str(compiler),
         "compiler_sha256": sha256(compiler),
@@ -76,7 +105,7 @@ def build(directory, sdk_root, compiler, arch):
                 host,
             )
         },
-        "headers": [{"path": str(p), "sha256": sha256(p)} for p in sorted((sdk_root / "include").glob("curand*.h"))],
+        "headers": [{"path": str(p), "sha256": sha256(p)} for p in header_paths],
         "host_extraction": json.loads((directory / "host-extraction.json").read_text()),
         "stages": [],
     }
@@ -111,8 +140,10 @@ def prepare_corrected_baseline(build_directory=None):
 
 
 def prepare_operator_references(operators, directory):
+    from benchmark.corex_matrix.sdk import parse_operator
+
     for operator in operators:
-        engine, _, api = operator.partition("_")
+        engine, api = parse_operator(operator)
         if needs_corrected_reference(engine, api):
             prepare_corrected_baseline(directory)
             return baseline_build_record()

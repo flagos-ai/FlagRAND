@@ -610,9 +610,7 @@ def test_ascend_multi_card_runs_all_accuracy_before_performance(tmp_path, monkey
     events.clear()
     monkeypatch.setenv("FLAGRAND_ASCEND_PERF_WORKERS", "2")
     out_dir_two_perf = tmp_path / "barrier_perf2"
-    rc2 = runner.main(
-        ["--gpus", "all", "--ops", "raw32,uniform_f32,normal_f32", "--output-dir", str(out_dir_two_perf)]
-    )
+    rc2 = runner.main(["--gpus", "all", "--ops", "raw32,uniform_f32,normal_f32", "--output-dir", str(out_dir_two_perf)])
     assert rc2 == 0
     api_summary2 = json.loads((out_dir_two_perf / "api_summary.json").read_text(encoding="utf-8"))
     assert set(api_summary2["result"]) == {"raw32", "uniform_f32", "normal_f32"}

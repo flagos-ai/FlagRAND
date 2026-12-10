@@ -230,6 +230,17 @@ class XorwowGenerator:
                 and recent[5] is mean
                 and recent[6] is stddev
             ):
+                state = self._state
+                if (
+                    state is not None
+                    and self.seed == self._state_seed
+                    and self.offset == self._state_offset
+                    and state.device == out.device
+                ):
+                    recent[7].launch(state, out)
+                    self.offset += recent[8]
+                    self._state_offset = self.offset
+                    return out
                 prepared = recent[7]
                 consumed = recent[8]
             else:

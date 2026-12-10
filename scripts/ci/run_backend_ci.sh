@@ -21,6 +21,9 @@ if [[ -n "${AVAILABLE_GPUS:-}" ]]; then
     elif [[ "$BACKEND" == "hygon" ]]; then
         export HIP_VISIBLE_DEVICES="$FIRST_DEVICE"
         export CUDA_VISIBLE_DEVICES="$FIRST_DEVICE"
+    elif [[ "$BACKEND" == "iluvatar" ]]; then
+        export ILUVATAR_VISIBLE_DEVICES="$FIRST_DEVICE"
+        export CUDA_VISIBLE_DEVICES="$FIRST_DEVICE"
     else
         export CUDA_VISIBLE_DEVICES="$FIRST_DEVICE"
     fi
@@ -35,7 +38,9 @@ run_capture() {
 
 run_capture "$LOG_DIR/environment.log" "$PYTHON_BIN" - <<'PY'
 import logging
+import os
 import pkgutil
+import re
 
 import torch
 import triton
@@ -65,6 +70,10 @@ if current_vendor() == "nvidia" and device.device_count:
     logger.info("torch CUDA runtime: %s", torch.version.cuda)
     logger.info("compute capability: %s.%s", properties.major, properties.minor)
     logger.info("device memory: %s", properties.total_memory)
+if current_vendor() == "iluvatar" and os.environ.get("FLAGRAND_REQUIRE_TRITON36", "1") == "1":
+    triton_mm = tuple(int(part) for part in re.findall(r"\d+", triton.__version__)[:2])
+    if triton_mm < (3, 6):
+        raise SystemExit(f"BI-V150 CI requires Triton >= 3.6 (FlagTree 0.7.x), got {triton.__version__}")
 PY
 
 "$PYTHON_BIN" -m compileall -q src benchmark tests tools
@@ -75,6 +84,14 @@ if [[ "$BACKEND" == "hygon" ]]; then
     run_capture "$LOG_DIR/hygon-tests.log" "$PYTHON_BIN" -m pytest -q \
         tests/accuracy/test_hygon.py tests/accuracy/test_hygon_delivery.py \
         tests/accuracy/test_api.py tests/accuracy/test_backend.py tests/accuracy/test_backend_registry.py
+fi
+
+if [[ "$BACKEND" == "iluvatar" ]]; then
+    run_capture "$LOG_DIR/iluvatar-tests.log" "$PYTHON_BIN" -m pytest -q \
+        tests/accuracy/test_corex_rng_sdk.py tests/accuracy/test_summary_json.py \
+        tests/accuracy/test_rng_delivery_reporting.py tests/accuracy/test_acceptance_check.py \
+        tests/accuracy/test_api.py tests/accuracy/test_backend.py \
+        tests/accuracy/test_backend_registry.py tests/accuracy/test_philox_iluvatar.py
 fi
 
 case "$BACKEND" in
@@ -114,3 +131,9 @@ fi
 
 run_capture "$LOG_DIR/unified-runner.log" \
     "$PYTHON_BIN" tools/run_tests.py "${RUNNER_ARGS[@]}"
+
+if [[ "$BACKEND" == "iluvatar" && "$PROFILE" == "acceptance" && -z "$OPERATOR" && -f "$RESULTS_DIR/summary.json" ]]; then
+    run_capture "$LOG_DIR/acceptance-check.log" \
+        "$PYTHON_BIN" tools/check_acceptance.py "$RESULTS_DIR/summary.json" \
+        --output "$LOG_DIR/acceptance-check.json"
+fi

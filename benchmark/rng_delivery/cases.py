@@ -154,7 +154,12 @@ def run_case(operator, n, lam, seed, profile, *, native=False, platform="metax",
             )
             with generator_class(seed=seed, rng_type=native_rng_type(platform, engine)) as generator:
                 generator.generate(api, output, lam=10.0 if lam is None else lam)
-                if baseline_name in {"ppu_sdk_mtgp32_device", "corex_sdk_corrected_mrg", "corex_sdk_raw_alias_poisson"}:
+                if baseline_name in {
+                    "ppu_sdk_mtgp32_device",
+                    "corex_sdk_corrected_mrg",
+                    "corex_sdk_raw_alias_poisson",
+                    "corex_sdk_corrected_uniform",
+                }:
                     record["baseline_metadata"] = generator.metadata()
             with generator_class(seed=seed, rng_type=native_rng_type(platform, engine)) as generator:
                 generator.generate(api, replay, lam=10.0 if lam is None else lam)

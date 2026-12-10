@@ -9,26 +9,36 @@ from flagrand import c_operators, curand
 
 def _assert_equal(actual: torch.Tensor, expected: torch.Tensor) -> None:
     assert actual.dtype == expected.dtype
-    assert actual.cpu().tolist() == expected.cpu().tolist()
+    actual_list = actual.cpu().tolist()
+    expected_list = expected.cpu().tolist()
+    if actual_list != expected_list:
+        for idx, (lhs, rhs) in enumerate(zip(actual_list, expected_list)):
+            if lhs != rhs:
+                raise AssertionError(
+                    f"Mismatch starting at index {idx} (len={len(actual_list)}): "
+                    f"actual[{idx}:{idx + 4}]={actual_list[idx : idx + 4]}, "
+                    f"expected[{idx}:{idx + 4}]={expected_list[idx : idx + 4]}"
+                )
+        raise AssertionError(f"Length mismatch: actual={len(actual_list)}, expected={len(expected_list)}")
 
 
 def _compare_raw() -> None:
     expected_seed_zero = [
         1713891541,
-        -1135104948,
         -513161843,
+        -1135104948,
         -1694442536,
         -2075847199,
-        253345875,
         -259166550,
+        253345875,
         -2080868880,
         107075191,
-        639715526,
         -1232967847,
+        639715526,
         2000445424,
         -257357124,
-        -1092682108,
         291018424,
+        -1092682108,
         -1200667194,
     ]
     out = torch.empty(16, device="cuda", dtype=torch.int32)

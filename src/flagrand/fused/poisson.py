@@ -33,7 +33,7 @@ def _sample_alias(r0, r1, threshold, aliases, FIRST: tl.constexpr, SIZE: tl.cons
     return FIRST + tl.where(coin < cutoff, column, other)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["counter"])
 def _philox_poisson(
     out,
     threshold,
@@ -134,7 +134,7 @@ def generate_poisson(engine, out, lam: float, *, block_size=None, num_warps=None
     threshold, aliases, first = _DEVICE_TABLES[key]
     size = threshold.numel()
     if isinstance(engine, PhiloxGenerator):
-        if get_vendor_info().vendor_name == "iluvatar" and LEGACY_COREX_POISSON:
+        if get_vendor_info().vendor_name == "iluvatar":
             from flagrand.fused._internal.philox_poisson import launch_philox_poisson
 
             launch_philox_poisson(engine, out, threshold, aliases, first, size, block_size, num_warps, capture=_capture)

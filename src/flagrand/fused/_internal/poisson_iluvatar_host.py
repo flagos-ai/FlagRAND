@@ -3,12 +3,23 @@
 import os
 from dataclasses import dataclass, field
 
+try:
+    from triton import knobs
+except ImportError:
+    knobs = None
 from triton.runtime.driver import driver
-from triton.runtime.jit import compute_spec_key, mangle_type
+
+try:
+    from triton.runtime.jit import compute_spec_key, mangle_type
+except ImportError:
+    compute_spec_key = None
+    mangle_type = None
 
 from flagrand import _curand_handle as curand
 from flagrand.fused.poisson import generate_poisson as _base_poisson
 from flagrand.runtime.backend import supports_cached_binary_launch
+from flagrand.runtime.compiled_launcher import _extract_zero_scratch, _requires_regular_jit
+from flagrand.runtime.specialization import _integer_signature, integer_specialization_key
 
 _direct_getattribute = object.__getattribute__
 
@@ -43,17 +54,47 @@ class Entry:
     moving_index: int | None
     out_specialized: bool
     moving_specialized: bool
+    modern: bool = False
+    constants: tuple = ()
+    zero_scratch: tuple | None = None
+    launch_metadata: object = None
+    rt_knobs: object = None
+    comp_knobs: object = None
+    launch_fn: object = None
+    coop: bool = False
+    pdl: bool = False
+    g0: int = 1
+    g1: int = 1
+    g2: int = 1
 
     def active(self):
+        if self.kernel.debug != self.debug:
+            return False
+        if self.modern:
+            if self.rt_knobs is None:
+                return not _requires_regular_jit(self.kernel)
+            return (
+                not self.kernel.pre_run_hooks
+                and not self.rt_knobs.launch_enter_hook.calls
+                and not self.rt_knobs.launch_exit_hook.calls
+                and not self.comp_knobs.instrumentation_mode
+                and self.rt_knobs.add_stages_inspection_hook is None
+                and self.kernel.launch_metadata is None
+            )
         return (
-            self.kernel.debug == self.debug
-            and (not self.kernel.pre_run_hooks)
+            (not self.kernel.pre_run_hooks)
             and (self.kernel.launch_metadata is None)
             and (self.compiled.launch_enter_hook is None)
             and (self.compiled.launch_exit_hook is None)
         )
 
     def key(self, out, moving, shift):
+        if self.modern:
+            out_key = (out.data_ptr() % 16 == 0) if self.out_specialized else None
+            if self.moving_index is None:
+                return out_key
+            moving_key = integer_specialization_key(moving) if self.moving_specialized else _integer_signature(moving)
+            return (shift, out_key, moving_key)
         out_key = compute_spec_key(out) if self.out_specialized else None
         if self.moving_index is None:
             return out_key
@@ -61,6 +102,24 @@ class Entry:
 
     def run(self, values):
         stream = self.stream_reader(self.device)
+        if self.launch_fn is not None:
+            self.launch_fn(
+                self.g0,
+                self.g1,
+                self.g2,
+                stream,
+                self.function,
+                self.coop,
+                self.pdl,
+                None,
+                None,
+                self.metadata,
+                self.launch_metadata,
+                None,
+                None,
+                *(values + self.constants),
+            )
+            return
         self.launch(*self.grid, stream, self.function, self.metadata, None, None, None, *values)
 
 
@@ -75,46 +134,27 @@ class Context:
     entries: dict = field(default_factory=dict)
     exemplar: object = None
 
-    def continuation(self, engine):
-        if engine is not self.engine or engine.offset != self.expected_offset:
-            return False
-        if self.kind == "philox":
-            return True
-        return (
-            engine._state is self.state
-            and engine._state_seed == engine.seed
-            and (engine._state_offset == engine.offset)
-        )
-
-    def moving(self, engine):
-        if self.kind == "philox":
-            return (engine.offset // 4, engine.offset % 4)
-        if self.kind == "mrg32k3a":
-            return (engine._cursor, None)
-        return (None, None)
-
-    def values(self, entry, engine, out, moving):
-        if self.kind == "philox":
-            _, threshold, aliases, seed, _, n = entry.args
-            return (out, threshold, aliases, seed, moving, n)
-        if self.kind == "mrg32k3a":
-            _, _, threshold, aliases, n, _ = entry.args
-            return (engine._state, out, threshold, aliases, n, moving)
-        _, _, threshold, aliases, n = entry.args
-        return (engine._state, out, threshold, aliases, n)
-
-    def advance(self, engine, n):
-        engine.offset += 2 * n
-        if self.kind != "philox":
-            engine._state_offset = engine.offset
-            if self.kind == "mrg32k3a":
-                engine._cursor = (engine._cursor + 2 * n) % engine.nstreams
-        self.expected_offset = engine.offset
-
 
 def _record(prepared, compiled, values, out_index, moving_index):
-    compiled._init_handles()
+    if compiled is None:
+        return None
     kernel = prepared.launcher._kernel
+    modern = hasattr(kernel, "device_caches")
+    compiled._init_handles()
+    grid = _normalize_grid(prepared.grid)
+    device = driver.active.get_current_device()
+    zero_scratch = None
+    constants = ()
+    launch_metadata = None
+    if modern:
+        if _requires_regular_jit(kernel) or kernel.debug:
+            return None
+        zero_scratch = _extract_zero_scratch(compiled.run)
+        if zero_scratch is None:
+            return None
+        constants = prepared.constants
+        stream = driver.active.get_current_stream(device)
+        launch_metadata = compiled.launch_metadata(grid, stream, *(values + constants))
     params = kernel.params
     out_specialized = not params[out_index].do_not_specialize
     moving_specialized = moving_index is not None and (not params[moving_index].do_not_specialize)
@@ -123,9 +163,9 @@ def _record(prepared, compiled, values, out_index, moving_index):
         kernel,
         compiled.run.launch,
         compiled.function,
-        tuple(compiled.packed_metadata),
-        _normalize_grid(prepared.grid),
-        driver.active.get_current_device(),
+        compiled.packed_metadata if modern else tuple(compiled.packed_metadata),
+        grid,
+        device,
         driver.active.get_current_stream,
         kernel.debug,
         tuple((None if i == out_index else value for i, value in enumerate(values))),
@@ -133,11 +173,19 @@ def _record(prepared, compiled, values, out_index, moving_index):
         moving_index,
         out_specialized,
         moving_specialized,
+        modern=modern,
+        constants=constants,
+        zero_scratch=zero_scratch,
+        launch_metadata=launch_metadata,
+        rt_knobs=None if knobs is None else knobs.runtime,
+        comp_knobs=None if knobs is None else knobs.compilation,
+        launch_fn=None if zero_scratch is None else zero_scratch[0],
+        coop=False if zero_scratch is None else zero_scratch[1],
+        pdl=False if zero_scratch is None else zero_scratch[2],
+        g0=grid[0],
+        g1=grid[1],
+        g2=grid[2],
     )
-
-
-def _configuration(engine, out, lam, n):
-    return (n, lam, engine.seed, out.device, out.dtype, getattr(engine, "nstreams", None))
 
 
 def generate_poisson(handle, out, lam, **kwargs):
@@ -152,7 +200,7 @@ def generate_poisson(handle, out, lam, **kwargs):
     lam = float(lam)
     config = (n, lam, engine.seed, out.device, out.dtype, getattr(engine, "nstreams", None))
     context = getattr(handle, "_iluvatar_poisson_context", None)
-    portable_value = os.environ.get("FLAGRAND_FORCE_PORTABLE")
+    portable_value = os.environb.get(b"FLAGRAND_FORCE_PORTABLE")
     moving = engine.offset // 4 if kind == "philox" else engine._cursor if kind == "mrg32k3a" else None
     shift = engine.offset % 4 if kind == "philox" else None
     if (
@@ -171,27 +219,9 @@ def generate_poisson(handle, out, lam, **kwargs):
         )
     ):
         exemplar = context.exemplar
-        out_key = compute_spec_key(out) if exemplar.out_specialized else None
-        key = (
-            out_key
-            if exemplar.moving_index is None
-            else (
-                shift,
-                out_key,
-                mangle_type(moving),
-                compute_spec_key(moving) if exemplar.moving_specialized else None,
-            )
-        )
+        key = exemplar.key(out, moving, shift)
         entry = context.entries.get(key)
-        if (
-            entry is not None
-            and entry.kernel.debug == entry.debug
-            and not entry.kernel.pre_run_hooks
-            and entry.kernel.launch_metadata is None
-            and _direct_getattribute(entry.compiled, "launch_enter_hook") is None
-            and _direct_getattribute(entry.compiled, "launch_exit_hook") is None
-            and driver.active.get_current_device() == entry.device
-        ):
+        if entry is not None and entry.active():
             if kind == "philox":
                 _, threshold, aliases, seed, _, saved_n = entry.args
                 values = (out, threshold, aliases, seed, moving, saved_n)
@@ -201,8 +231,7 @@ def generate_poisson(handle, out, lam, **kwargs):
             else:
                 _, _, threshold, aliases, saved_n = entry.args
                 values = (engine._state, out, threshold, aliases, saved_n)
-            stream = entry.stream_reader(entry.device)
-            entry.launch(*entry.grid, stream, entry.function, entry.metadata, None, None, None, *values)
+            entry.run(values)
             engine.offset += 2 * n
             if kind != "philox":
                 engine._state_offset = engine.offset
@@ -221,7 +250,9 @@ def generate_poisson(handle, out, lam, **kwargs):
     records = []
 
     def capture(prepared, compiled, values, out_index, moving_index):
-        records.append(_record(prepared, compiled, values, out_index, moving_index))
+        rec = _record(prepared, compiled, values, out_index, moving_index)
+        if rec is not None:
+            records.append(rec)
 
     result = _base_poisson(engine, out, lam, _capture=capture)
     if records:
