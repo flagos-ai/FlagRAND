@@ -21,9 +21,12 @@ def block(text, match):
 
 
 def _extract_ix_host(include, output):
+    ix_common_path = include / "IX/alea/mrg32k3a_common.h"
     ix_mrg_path = include / "IX/alea/internal/mrg32k3a.h"
     header_paths = [
-        p for p in (include / "curand_kernel.h", include / "IX/curand_kernel.h", ix_mrg_path) if p.is_file()
+        p
+        for p in (include / "curand_kernel.h", include / "IX/curand_kernel.h", ix_common_path, ix_mrg_path)
+        if p.is_file()
     ]
     source = """#include <cstdint>
 #ifndef __host__
@@ -38,27 +41,45 @@ def _extract_ix_host(include, output):
 #ifndef QUALIFIERS
 #define QUALIFIERS static inline
 #endif
-#include "IX/alea/internal/mrg32k3a.h"
+#include "IX/alea/mrg32k3a_common.h"
 
 extern "C" int probe_host_init(uint64_t seed, unsigned n, uint32_t *out) {
-    constexpr uint32_t m1 = 4294967087u;
-    constexpr uint32_t m2 = 4294944443u;
+    constexpr uint32_t m1 = ixrandStateMRG32k3a_t::k_m1;
+    constexpr uint32_t m2 = ixrandStateMRG32k3a_t::k_m2;
+    alea::MRG32k3aMatrix jump1 = ixrandStateMRG32k3a_t::k_A1;
+    alea::MRG32k3aMatrix jump2 = ixrandStateMRG32k3a_t::k_A2;
+    for (int p = 0; p < 67; ++p) {
+        jump1 = jump1.mul(jump1, m1);
+        jump2 = jump2.mul(jump2, m2);
+    }
+
+    ixrandStateMRG32k3a_t state{};
+    state.init(seed);
+    for (unsigned j = 0; j < 3; ++j) {
+        state.s1[j] %= m1;
+        state.s2[j] %= m2;
+    }
+    if ((state.s1[0] | state.s1[1] | state.s1[2]) == 0u) {
+        state.s1[0] = 1u;
+    }
+    if ((state.s2[0] | state.s2[1] | state.s2[2]) == 0u) {
+        state.s2[0] = 1u;
+    }
+
     for (unsigned i = 0; i < n; ++i) {
-        ixrandStateMRG32k3a_t state{};
-        ixrand_init(seed, i, 0, &state);
-        for (unsigned j = 0; j < 3; ++j) {
-            state.s1[j] %= m1;
-            state.s2[j] %= m2;
-        }
-        if ((state.s1[0] | state.s1[1] | state.s1[2]) == 0u) {
-            state.s1[0] = 1u;
-        }
-        if ((state.s2[0] | state.s2[1] | state.s2[2]) == 0u) {
-            state.s2[0] = 1u;
-        }
         for (unsigned j = 0; j < 3; ++j) {
             out[i * 6 + j] = state.s1[j];
             out[i * 6 + 3 + j] = state.s2[j];
+        }
+        if (i + 1 < n) {
+            uint32_t next_s1[3];
+            uint32_t next_s2[3];
+            jump1.mul_scaler(next_s1, state.s1, m1);
+            jump2.mul_scaler(next_s2, state.s2, m2);
+            for (unsigned j = 0; j < 3; ++j) {
+                state.s1[j] = next_s1[j];
+                state.s2[j] = next_s2[j];
+            }
         }
     }
     return 0;
@@ -67,16 +88,17 @@ extern "C" int probe_host_init(uint64_t seed, unsigned n, uint32_t *out) {
     target = output / "sdk_mrg_host_init.cpp"
     target.write_text(source)
     (output / "sdk-host-matrices.json").write_text(json.dumps({"ix_headers": True}) + "\n")
+    block_path = ix_common_path if ix_common_path.is_file() else ix_mrg_path
     observation = {
         "sdk_blocks": [
             {
-                "label": "IX MRG host init",
-                "source": str(ix_mrg_path),
-                "verbatim_sha256": digest(ix_mrg_path.read_bytes()),
-                "bytes": ix_mrg_path.stat().st_size,
+                "label": "IX MRG host common",
+                "source": str(block_path),
+                "verbatim_sha256": digest(block_path.read_bytes()),
+                "bytes": block_path.stat().st_size,
             }
         ],
-        "qualifiers": "IX host init via QUALIFIERS=static inline with m1/m2 reduction",
+        "qualifiers": "IX host init via mrg32k3a_common.h with 67-squaring 2^67 subsequence jump",
         "generated_source_sha256": digest(target.read_bytes()),
         "sdk_headers": [{"path": str(p), "sha256": digest(p.read_bytes())} for p in header_paths],
     }
@@ -85,7 +107,7 @@ extern "C" int probe_host_init(uint64_t seed, unsigned n, uint32_t *out) {
 
 
 def extract_host(include, output):
-    if (include / "IX/alea/internal/mrg32k3a.h").is_file():
+    if (include / "IX/alea/mrg32k3a_common.h").is_file() or (include / "IX/alea/internal/mrg32k3a.h").is_file():
         return _extract_ix_host(include, output)
     kernel_path = include / "curand_kernel.h"
     table_path = include / "curand_mrg32k3a.h"

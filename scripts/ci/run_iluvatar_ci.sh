@@ -143,7 +143,7 @@ else
 fi
 
 echo "Local CoreX/FlagOS images on $(hostname):"
-"${DOCKER_CMD[@]}" images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -iE 'iluvatar|corex|flagos' | head -n 20 || true
+"${DOCKER_CMD[@]}" images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -iE 'iluvatar|corex|flagos' | sed -n '1,20p' || true
 
 HOST_UID="$(id -u)"
 HOST_GID="$(id -g)"

@@ -177,17 +177,19 @@ def test_sdk_host_extract_supports_ix_layout(tmp_path):
     from benchmark.corex_matrix.sdk_host_extract import extract_host
 
     include = tmp_path / "include"
-    ix_internal = include / "IX/alea/internal"
-    ix_internal.mkdir(parents=True)
+    ix_alea = include / "IX/alea"
+    ix_alea.mkdir(parents=True)
     (include / "curand_kernel.h").write_text("#include <IX/curand_kernel.h>\n")
     (include / "IX/curand_kernel.h").write_text('#include "IX/alea/internal/mrg32k3a.h"\n')
-    (ix_internal / "mrg32k3a.h").write_text("struct ixrandStateMRG32k3a_t { unsigned s1[3], s2[3]; };\n")
+    (ix_alea / "mrg32k3a_common.h").write_text("struct ixrandStateMRG32k3a_t { unsigned s1[3], s2[3]; };\n")
 
     out = tmp_path / "out"
     out.mkdir()
     target = extract_host(include, out)
     text = target.read_text()
-    assert '#include "IX/alea/internal/mrg32k3a.h"' in text
-    assert "state.s1[j] %= m1;" in text
-    assert "state.s2[j] %= m2;" in text
+    assert '#include "IX/alea/mrg32k3a_common.h"' in text
+    assert "for (int p = 0; p < 67; ++p)" in text
+    assert "jump1.mul_scaler" in text
+    assert "jump2.mul_scaler" in text
+    assert "ixrand_init" not in text
     assert (out / "host-extraction.json").is_file()
