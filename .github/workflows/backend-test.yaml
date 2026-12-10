@@ -74,17 +74,29 @@ jobs:
             -C "$GITHUB_WORKSPACE"
 
       - uses: ./.github/actions/setup-flagrand
+        if: ${{ inputs.backend != 'iluvatar' }}
         with:
           backend: ${{ inputs.backend }}
           gpu_check_script: ${{ inputs.gpu_check_script }}
 
       - name: Run FlagRAND correctness and performance
+        if: ${{ inputs.backend != 'iluvatar' }}
         shell: bash
         env:
           FLAGRAND_PERF_PROFILE: ${{ inputs.profile }}
           FLAGRAND_TEST_OP: ${{ inputs.operator }}
           FLAGRAND_STAGES: ${{ inputs.stages }}
         run: bash scripts/ci/run_backend_ci.sh "${{ inputs.backend }}"
+
+      - name: Run Iluvatar FlagRAND tests in CoreX runtime container
+        if: ${{ inputs.backend == 'iluvatar' }}
+        shell: bash
+        env:
+          FLAGRAND_PERF_PROFILE: ${{ inputs.profile }}
+          FLAGRAND_TEST_OP: ${{ inputs.operator }}
+          FLAGRAND_STAGES: ${{ inputs.stages }}
+          FLAGRAND_REQUIRE_TRITON36: "1"
+        run: bash scripts/ci/run_iluvatar_ci.sh test
 
       - name: Upload FlagRAND results
         id: upload-results

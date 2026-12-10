@@ -98,20 +98,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build FlagRAND C++ wrapper
+      - name: Run FlagRAND C++ wrapper in CoreX runtime container
         shell: bash
-        env:
-          ENABLE_CPP: "1"
-        run: ./setup.sh iluvatar
-
-      - name: Check accelerator availability
-        shell: bash
-        run: |
-          source scripts/ci/backend_env.sh iluvatar
-          bash tools/gpu_check_iluvatar.sh
-
-      - name: Run C++ wrapper acceptance
-        shell: bash
-        run: |
-          source scripts/ci/backend_env.sh iluvatar
-          .venv/bin/python cpp/tests/test_wrapper.py
+        run: bash scripts/ci/run_iluvatar_ci.sh cpp
