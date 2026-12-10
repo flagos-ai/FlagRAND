@@ -22,13 +22,13 @@ def _logical_words(seed, counter):
 def _raw_window4(seed, counter, SHIFT: tl.constexpr):
     a0, a1, a2, a3 = _philox_generate(seed, counter)
     if SHIFT == 0:
-        return a0, a2, a1, a3
+        return a0, a1, a2, a3
     b0, b1, b2, b3 = _philox_generate(seed, counter + 1)
     if SHIFT == 1:
-        return a2, a1, a3, b0
+        return a1, a2, a3, b0
     if SHIFT == 2:
-        return a1, a3, b0, b2
-    return a3, b0, b2, b1
+        return a2, a3, b0, b1
+    return a3, b0, b1, b2
 
 
 @triton.jit
@@ -113,9 +113,9 @@ def raw_aligned_kernel(out, seed, base_counter, n_counters, BLOCK: tl.constexpr)
     counter_offset = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     mask = counter_offset < n_counters
     r0, r1, r2, r3 = _philox_generate(seed, base_counter + counter_offset)
-    r01 = tl.join(r0, r1)
-    r23 = tl.join(r2, r3)
-    tile = tl.reshape(tl.join(r01, r23), (BLOCK, 4))
+    r02 = tl.join(r0, r2)
+    r13 = tl.join(r1, r3)
+    tile = tl.reshape(tl.join(r02, r13), (BLOCK, 4))
     base = (counter_offset * 4)[:, None] + tl.arange(0, 4)[None, :]
     tl.store(out + base, tile.to(tl.int32, bitcast=True), mask=mask[:, None])
 
