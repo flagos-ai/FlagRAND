@@ -1,8 +1,8 @@
-# FlagRand 算子测试结果
+# FlagRand Operator Benchmark Results
 
-> 更新时间：2026-12-24 00:04（UTC+8）
+> Last updated 2026-12-24 00:04 (UTC+8)
 
-| 算子 | 算子标准命名 | BW1000 | C550 | BI-V150 | H800 | PPU-ZW810E | Ascend910B | MTT S5000 | P800 | S60 | H100 | H20 | W7900D | BW1100 | L600 |
+| Operator | Standard Operator Name | BW1000 | C550 | BI-V150 | H800 | PPU-ZW810E | Ascend910B | MTT S5000 | P800 | S60 | H100 | H20 | W7900D | BW1100 | L600 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | LOGNORMAL | - | 1.03 | 1.34 | 3.28 | 1.37 | 1.27 | 1.28 | / | / | / | / | / | / | / | / |
 | MRG32K3A | - | 1.16 | 1.81 | 1.20 | 1.19 | 2.22 | 1.54 | / | / | / | / | / | / | / | / |
