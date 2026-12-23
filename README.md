@@ -26,6 +26,8 @@ python -m twine check dist/*
 
 ## Documentation
 
+See the [operator benchmark results](./FlagRand.md) in the repository root.
+
 - [Hardware acceptance](docs/getting-started/hardware-acceptance.md): clone, install,
   validate the device, run the acceptance matrix and verify `summary.json`.
 - [NVIDIA H20](docs/usage/nvidia-h20.md): CUDA environment, native cuRAND comparison,
