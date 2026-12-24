@@ -26,7 +26,7 @@ python -m twine check dist/*
 
 ## Documentation
 
-See the [operator benchmark results](./FlagRand.md) in the repository root.
+See the [operator benchmark results](./FlagRAND-performance.md) in the repository root.
 
 - [Hardware acceptance](docs/getting-started/hardware-acceptance.md): clone, install,
   validate the device, run the acceptance matrix and verify `summary.json`.
