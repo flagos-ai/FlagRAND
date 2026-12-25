@@ -7,7 +7,7 @@ import torch
 
 import flagrand
 from flagrand import curand
-from flagrand.rng import Mrg32k3aGenerator, Mtgp32Generator, PhiloxGenerator, XorwowGenerator
+from flagrand.rng import PhiloxGenerator
 
 pytestmark = [
     pytest.mark.accuracy,
