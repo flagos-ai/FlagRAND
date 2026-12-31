@@ -38,14 +38,14 @@ jobs:
   source:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Pack FlagRAND source
         shell: bash
         run: tar --exclude=.git -czf "$RUNNER_TEMP/flagrand-source.tar.gz" .
 
       - name: Upload FlagRAND source
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: flagrand-source-${{ inputs.backend }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/flagrand-source.tar.gz
@@ -61,7 +61,7 @@ jobs:
       cancel-in-progress: true
     steps:
       - name: Download FlagRAND source
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: flagrand-source-${{ inputs.backend }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/flagrand-source-${{ inputs.backend }}
@@ -115,7 +115,7 @@ jobs:
       - name: Upload FlagRAND results
         id: upload-results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: flagrand-${{ inputs.backend }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
