@@ -32,7 +32,7 @@ jobs:
       labels: ${{ steps.matrix.outputs.labels }}
       backend_matrix: ${{ steps.matrix.outputs.backend_matrix }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/backends.json
           sparse-checkout-cone-mode: false
@@ -114,7 +114,7 @@ jobs:
             done
           fi
 
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Run FlagRAND C++ wrapper in CoreX runtime container
         shell: bash
