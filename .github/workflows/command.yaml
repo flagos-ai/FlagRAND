@@ -105,7 +105,7 @@ jobs:
           if-no-files-found: warn
       - name: Comment result link
         if: success()
-        uses: mshick/add-pr-comment@v2
+        uses: mshick/add-pr-comment@v3
         with:
           message-id: ${{ needs.preprocess.outputs.operator }}-${{ needs.preprocess.outputs.runner }}
           message: |
@@ -117,7 +117,7 @@ jobs:
             - [Download summary.json and logs](${{ steps.upload-results.outputs.artifact-url }})
       - name: Comment failure
         if: failure()
-        uses: mshick/add-pr-comment@v2
+        uses: mshick/add-pr-comment@v3
         with:
           message-id: ${{ needs.preprocess.outputs.operator }}-${{ needs.preprocess.outputs.runner }}
           message: |
