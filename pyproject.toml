@@ -22,7 +22,7 @@ nvidia = []
 iluvatar = [
     "ninja>=1.11",
     # Match the NumPy series used by the CoreX images and bootstrap.
-    "numpy<2",
+    "numpy<3",
     "setuptools>=68",
 ]
 thead = [
