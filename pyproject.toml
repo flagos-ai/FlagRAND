@@ -43,7 +43,7 @@ dev = [
     "black>=24.0,<25",
     "build>=1.2,<2",
     "flake8>=7.1,<8",
-    "isort>=5.13,<7",
+    "isort>=5.13,<10",
     "numpy",
     "pre-commit>=3.7,<5",
     "PyYAML>=6.0,<7",
